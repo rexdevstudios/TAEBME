@@ -535,6 +535,19 @@ async function runFullTestnetUsecase() {
       `POST /api/agent/session-allowance strictly rejected forged EIP-712 signature (HTTP ${saForgedRes.status})`
     );
 
+    // Phase FR: GET /api/agent/session-allowance hydrates persisted EIP-712 delegation from Neon audit_logs
+    const saGetRes = await fetch(`${BASE_URL}/api/agent/session-allowance`, {
+      method: 'GET',
+      headers: authHeaders(),
+    });
+    const saGetJson: any = await saGetRes.json().catch(() => ({}));
+    assert(
+      saGetRes.status === 200 &&
+        saGetJson?.data?.activeDelegation?.signatureVerified === true &&
+        saGetJson?.data?.activeDelegation?.digest === typedData?.digest,
+      `GET /api/agent/session-allowance hydrated persisted EIP-712 delegation from Neon audit_logs (HTTP ${saGetRes.status})`
+    );
+
     // =========================================================================
     // STAGE 7: KOL Hub, Active Bounties & Public Transparency
     // =========================================================================

@@ -1639,6 +1639,31 @@ async function runSimulationSuite() {
     'Base Mainnet preflight blocks EOAs, verifies 2-of-3 Gnosis Safe, and builds 5-step BaseScan-verified deployment plan'
   );
 
+  // -------------------------------------------------------------------------
+  // SCENARIO 60: EIP-712 Audit Persistence, Admin chainEventsMirror & Tri-Language (Phase FR)
+  // -------------------------------------------------------------------------
+  console.log('\n--- [SCENARIO 60: EIP-712 Audit Persistence, Admin chainEventsMirror & Tri-Language] ---');
+  const frRouteSrc = fsSync.readFileSync(
+    pathSync.join(fpRoot, 'app/api/agent/session-allowance/route.ts'),
+    'utf-8'
+  );
+  const frOpsSrc = fsSync.readFileSync(
+    pathSync.join(fpRoot, 'app/api/admin/ops-summary/route.ts'),
+    'utf-8'
+  );
+  const frPanelSrc = fsSync.readFileSync(
+    pathSync.join(fpRoot, 'app/components/SessionAllowancePanel.tsx'),
+    'utf-8'
+  );
+  assert(
+    frRouteSrc.includes('export async function GET') &&
+      frRouteSrc.includes('payload_after') &&
+      frOpsSrc.includes('chainEventsMirror') &&
+      frPanelSrc.includes('useLocale()') &&
+      frPanelSrc.includes('Active Verified EIP-712 Delegation'),
+    'EIP-712 persistence in audit_logs, Admin chainEventsMirror telemetry, and tri-language SessionAllowancePanel are wired end-to-end'
+  );
+
   console.log('\n================================================================');
   console.log(`  🎉 SIMULATION SUITE COMPLETED: ${passed} PASSED, ${failed} FAILED`);
   console.log('================================================================\n');

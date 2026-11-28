@@ -1,14 +1,30 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ShieldCheck, KeyRound, ChevronDown, ChevronUp } from 'lucide-react';
 import { EVM_DEX_CHAINS } from '@packages/launchpad/web3-provider';
+import { useLocale } from '../context/LocaleContext';
 
 interface SessionAllowancePanelProps {
   isConnected: boolean;
 }
 
+interface ActiveDelegationSummary {
+  delegateAddress: string;
+  chainId: number;
+  planId: string;
+  effectiveDailySpendCapUsd: number;
+  expiresAtIso: string;
+  allowedActions: string[];
+  digest: string;
+  recoveredSigner: string;
+  signatureVerified: boolean;
+  signedAt: string;
+  isExpired?: boolean;
+}
+
 export function SessionAllowancePanel({ isConnected }: SessionAllowancePanelProps) {
+  const { tr } = useLocale();
   const [expanded, setExpanded] = useState(false);
   const [selectedChainId, setSelectedChainId] = useState<number>(8453);
   const [delegateAddress, setDelegateAddress] = useState('');
@@ -18,6 +34,7 @@ export function SessionAllowancePanel({ isConnected }: SessionAllowancePanelProp
   const [allowMint, setAllowMint] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [signingEip712, setSigningEip712] = useState(false);
+  const [activeDelegation, setActiveDelegation] = useState<ActiveDelegationSummary | null>(null);
   const [preparedData, setPreparedData] = useState<{
     requestBody: Record<string, unknown>;
     eip712TypedData: any;
@@ -25,17 +42,48 @@ export function SessionAllowancePanel({ isConnected }: SessionAllowancePanelProp
   } | null>(null);
   const [resultMsg, setResultMsg] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (!isConnected) {
+      setActiveDelegation(null);
+      return;
+    }
+    let cancelled = false;
+    fetch('/api/agent/session-allowance', { method: 'GET', credentials: 'same-origin' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        if (!cancelled && json?.success && json?.data?.activeDelegation) {
+          setActiveDelegation(json.data.activeDelegation as ActiveDelegationSummary);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isConnected]);
+
   const handleValidateAllowance = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isConnected) {
-      setResultMsg('Auth: Hubungkan dompet MetaMask terlebih dahulu.');
+      setResultMsg(
+        tr(
+          'Auth: Connect your MetaMask wallet first.',
+          'Auth: Hubungkan dompet MetaMask terlebih dahulu.',
+          'Auth: 请先连接 MetaMask 钱包。'
+        )
+      );
       return;
     }
     const actions: Array<'SWAP_DEX' | 'MINT_NFT'> = [];
     if (allowSwap) actions.push('SWAP_DEX');
     if (allowMint) actions.push('MINT_NFT');
     if (actions.length === 0) {
-      setResultMsg('Notice: Pilih minimal satu izin aksi (SWAP_DEX atau MINT_NFT).');
+      setResultMsg(
+        tr(
+          'Notice: Select at least one allowed action (SWAP_DEX or MINT_NFT).',
+          'Notice: Pilih minimal satu izin aksi (SWAP_DEX atau MINT_NFT).',
+          'Notice: 请至少选择一项允许的操作（SWAP_DEX 或 MINT_NFT）。'
+        )
+      );
       return;
     }
 
@@ -73,7 +121,11 @@ export function SessionAllowancePanel({ isConnected }: SessionAllowancePanelProp
         });
       }
       setResultMsg(
-        `OK: Spec ${d.standard} tervalidasi (Tier ${d.planId} · Cap $${d.effectiveDailySpendCapUsd}/hari · Berlaku s/d ${new Date(d.expiresAtIso).toLocaleDateString()} · 0% Custody).`
+        tr(
+          `OK: ${d.standard} spec validated (Tier ${d.planId} · Cap $${d.effectiveDailySpendCapUsd}/day · Valid until ${new Date(d.expiresAtIso).toLocaleDateString()} · 0% Custody).`,
+          `OK: Spec ${d.standard} tervalidasi (Tier ${d.planId} · Cap $${d.effectiveDailySpendCapUsd}/hari · Berlaku s/d ${new Date(d.expiresAtIso).toLocaleDateString()} · 0% Custody).`,
+          `OK: ${d.standard} 规范已验证（等级 ${d.planId} · 日限额 $${d.effectiveDailySpendCapUsd} · 有效期至 ${new Date(d.expiresAtIso).toLocaleDateString()} · 0% 托管）。`
+        )
       );
     } catch (err: any) {
       setResultMsg(`Notice: ${err?.message || 'Network error'}`);
@@ -84,7 +136,13 @@ export function SessionAllowancePanel({ isConnected }: SessionAllowancePanelProp
 
   const handleSignEip712 = async () => {
     if (!preparedData?.eip712TypedData || typeof window === 'undefined' || !(window as any).ethereum) {
-      setResultMsg('Notice: MetaMask tidak terdeteksi untuk tanda tangan EIP-712.');
+      setResultMsg(
+        tr(
+          'Notice: MetaMask not detected for EIP-712 signing.',
+          'Notice: MetaMask tidak terdeteksi untuk tanda tangan EIP-712.',
+          'Notice: 未检测到用于 EIP-712 签名的 MetaMask。'
+        )
+      );
       return;
     }
     setSigningEip712(true);
@@ -93,7 +151,13 @@ export function SessionAllowancePanel({ isConnected }: SessionAllowancePanelProp
       const accounts: string[] = await eth.request({ method: 'eth_requestAccounts' });
       const activeAccount = accounts?.[0];
       if (!activeAccount) {
-        setResultMsg('Notice: Tidak ada akun MetaMask aktif.');
+        setResultMsg(
+          tr(
+            'Notice: No active MetaMask account found.',
+            'Notice: Tidak ada akun MetaMask aktif.',
+            'Notice: 未找到活跃的 MetaMask 账户。'
+          )
+        );
         return;
       }
       const td = preparedData.eip712TypedData;
@@ -129,9 +193,27 @@ export function SessionAllowancePanel({ isConnected }: SessionAllowancePanelProp
         setResultMsg(`Notice: ${verifyJson?.error || `HTTP ${verifyRes.status}`}`);
         return;
       }
+      const d = verifyJson.data;
       setPreparedData((prev) => (prev ? { ...prev, signatureVerified: true } : prev));
+      setActiveDelegation({
+        delegateAddress: String(d?.delegateAddress || ''),
+        chainId: Number(d?.chainId || selectedChainId),
+        planId: String(d?.planId || 'FREE'),
+        effectiveDailySpendCapUsd: Number(d?.effectiveDailySpendCapUsd || dailyCapUsd),
+        expiresAtIso: String(d?.expiresAtIso || ''),
+        allowedActions: Array.isArray(d?.allowedActions) ? d.allowedActions : [],
+        digest: String(td.digest || ''),
+        recoveredSigner: String(d?.recoveredSigner || activeAccount),
+        signatureVerified: true,
+        signedAt: new Date().toISOString(),
+        isExpired: false,
+      });
       setResultMsg(
-        `OK: EIP-712 Delegation terverifikasi kriptografis (Signer ${String(verifyJson.data?.recoveredSigner || activeAccount).slice(0, 10)}... · Digest ${String(td.digest || '').slice(0, 14)}...).`
+        tr(
+          `OK: EIP-712 Delegation cryptographically verified (Signer ${String(d?.recoveredSigner || activeAccount).slice(0, 10)}... · Digest ${String(td.digest || '').slice(0, 14)}...).`,
+          `OK: EIP-712 Delegation terverifikasi kriptografis (Signer ${String(d?.recoveredSigner || activeAccount).slice(0, 10)}... · Digest ${String(td.digest || '').slice(0, 14)}...).`,
+          `OK: EIP-712 委托已通过加密验证（签名者 ${String(d?.recoveredSigner || activeAccount).slice(0, 10)}... · 摘要 ${String(td.digest || '').slice(0, 14)}...）。`
+        )
       );
     } catch (err: any) {
       setResultMsg(`Notice: ${err?.message || 'EIP-712 signing cancelled'}`);
@@ -156,7 +238,11 @@ export function SessionAllowancePanel({ isConnected }: SessionAllowancePanelProp
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
           <KeyRound size={15} color="var(--color-accent-info)" />
           <span style={{ fontSize: '13px', fontWeight: 800, color: 'var(--color-foreground)' }}>
-            ERC-7715 Non-Custodial Session Allowance (Semi-Auto DEX Guard)
+            {tr(
+              'ERC-7715 Non-Custodial Session Allowance (Semi-Auto DEX Guard)',
+              'ERC-7715 Non-Custodial Session Allowance (Semi-Auto DEX Guard)',
+              'ERC-7715 非托管会话额度（半自动 DEX 护栏）'
+            )}
           </span>
           <span
             style={{
@@ -169,7 +255,7 @@ export function SessionAllowancePanel({ isConnected }: SessionAllowancePanelProp
             }}
           >
             <ShieldCheck size={10} style={{ display: 'inline', marginRight: '3px', verticalAlign: 'middle' }} />
-            Zero Private Keys · Max 30 Hari
+            {tr('Zero Private Keys · Max 30 Days', 'Zero Private Keys · Max 30 Hari', '零私钥 · 最长 30 天')}
           </span>
         </div>
 
@@ -181,22 +267,49 @@ export function SessionAllowancePanel({ isConnected }: SessionAllowancePanelProp
         >
           {expanded ? (
             <>
-              Tutup <ChevronUp size={12} />
+              {tr('Close', 'Tutup', '收起')} <ChevronUp size={12} />
             </>
           ) : (
             <>
-              Atur Allowance <ChevronDown size={12} />
+              {tr('Configure Allowance', 'Atur Allowance', '配置额度')} <ChevronDown size={12} />
             </>
           )}
         </button>
       </div>
+
+      {activeDelegation && (
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '8px',
+            flexWrap: 'wrap',
+            padding: '7px 10px',
+            borderRadius: '8px',
+            border: '1px solid var(--color-border)',
+            background: activeDelegation.isExpired ? 'rgba(245, 158, 11, 0.08)' : 'rgba(16, 185, 129, 0.08)',
+            fontSize: '11px',
+          }}
+        >
+          <span style={{ fontWeight: 700, color: activeDelegation.isExpired ? '#FBBF24' : 'var(--color-text-positive)' }}>
+            {activeDelegation.isExpired
+              ? tr('Expired EIP-712 Delegation', 'Delegasi EIP-712 Kedaluwarsa', 'EIP-712 委托已过期')
+              : tr('Active Verified EIP-712 Delegation', 'Delegasi EIP-712 Terverifikasi Aktif', '已验证的活跃 EIP-712 委托')}
+          </span>
+          <span className="text-muted" style={{ fontFamily: 'var(--font-mono)', fontSize: '10px' }}>
+            Chain {activeDelegation.chainId} · Cap ${activeDelegation.effectiveDailySpendCapUsd}/d · Digest{' '}
+            {activeDelegation.digest.slice(0, 12)}...
+          </span>
+        </div>
+      )}
 
       {expanded && (
         <form onSubmit={handleValidateAllowance} style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '8px' }}>
             <div className="flex-col gap-xs">
               <label style={{ fontSize: '10px', fontWeight: 700, color: 'var(--color-muted)' }}>
-                Jaringan EVM (6 Chain)
+                {tr('EVM Network (6 Chains)', 'Jaringan EVM (6 Chain)', 'EVM 网络（6 条链）')}
               </label>
               <select
                 aria-label="Session Allowance EVM Chain"
@@ -214,11 +327,19 @@ export function SessionAllowancePanel({ isConnected }: SessionAllowancePanelProp
             </div>
             <div className="flex-col gap-xs">
               <label style={{ fontSize: '10px', fontWeight: 700, color: 'var(--color-muted)' }}>
-                Public Delegate Address (Opsional — Default Wallet Anda)
+                {tr(
+                  'Public Delegate Address (Optional — Defaults to Your Wallet)',
+                  'Public Delegate Address (Opsional — Default Wallet Anda)',
+                  '公开委托地址（可选 — 默认您的钱包）'
+                )}
               </label>
               <input
                 type="text"
-                placeholder="0x... (Hanya alamat publik, bukan private key)"
+                placeholder={tr(
+                  '0x... (Public address only, never private key)',
+                  '0x... (Hanya alamat publik, bukan private key)',
+                  '0x...（仅限公钥地址，切勿输入私钥）'
+                )}
                 value={delegateAddress}
                 onChange={(e) => setDelegateAddress(e.target.value)}
                 className="input"
@@ -227,7 +348,11 @@ export function SessionAllowancePanel({ isConnected }: SessionAllowancePanelProp
             </div>
             <div className="flex-col gap-xs">
               <label style={{ fontSize: '10px', fontWeight: 700, color: 'var(--color-muted)' }}>
-                Daily Spend Cap ($ USD · Clamped ke Tier)
+                {tr(
+                  'Daily Spend Cap ($ USD · Tier Clamped)',
+                  'Daily Spend Cap ($ USD · Clamped ke Tier)',
+                  '每日支出限额（$ USD · 按等级封顶）'
+                )}
               </label>
               <input
                 type="number"
@@ -241,7 +366,7 @@ export function SessionAllowancePanel({ isConnected }: SessionAllowancePanelProp
             </div>
             <div className="flex-col gap-xs">
               <label style={{ fontSize: '10px', fontWeight: 700, color: 'var(--color-muted)' }}>
-                Masa Berlaku (1 – 30 Hari)
+                {tr('Validity (1 – 30 Days)', 'Masa Berlaku (1 – 30 Hari)', '有效期（1 – 30 天）')}
               </label>
               <input
                 type="number"
@@ -267,7 +392,9 @@ export function SessionAllowancePanel({ isConnected }: SessionAllowancePanelProp
               </label>
             </div>
             <button type="submit" disabled={submitting || !isConnected} className="btn-primary" style={{ padding: '6px 12px', fontSize: '11px' }}>
-              {submitting ? 'Memvalidasi...' : 'Validasi & Siapkan Spec ERC-7715'}
+              {submitting
+                ? tr('Validating...', 'Memvalidasi...', '验证中...')
+                : tr('Validate & Prepare ERC-7715 Spec', 'Validasi & Siapkan Spec ERC-7715', '验证并生成 ERC-7715 规范')}
             </button>
           </div>
         </form>
@@ -285,7 +412,9 @@ export function SessionAllowancePanel({ isConnected }: SessionAllowancePanelProp
             className="btn-secondary"
             style={{ padding: '5px 12px', fontSize: '11px' }}
           >
-            {signingEip712 ? 'Signing EIP-712...' : 'Sign EIP-712 Delegation via MetaMask'}
+            {signingEip712
+              ? tr('Signing EIP-712...', 'Menandatangani EIP-712...', '正在签名 EIP-712...')
+              : tr('Sign EIP-712 Delegation via MetaMask', 'Sign EIP-712 Delegation via MetaMask', '通过 MetaMask 签署 EIP-712 委托')}
           </button>
         </div>
       )}

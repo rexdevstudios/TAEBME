@@ -8,7 +8,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { requireActiveSession } from '@packages/auth/session';
-import { getDbPool, defaultKillSwitchDbAdapter } from '@packages/shared/db-pool';
+import { getDbPool, defaultBillingDbAdapter, defaultKillSwitchDbAdapter } from '@packages/shared/db-pool';
 import { upstashRedis } from '@packages/shared/redis-client';
 import { listActiveAutoPilotWallets } from '@packages/agent/autopilot-market-feed';
 import { getBytePlusEngineTelemetry } from '@packages/intelligence/llm-advisory-client';
@@ -73,8 +73,19 @@ export async function GET(req: NextRequest) {
       lastExecutedAt: null as string | null,
       lastPulseAt: null as string | null,
     };
+    const chainEventsMirror = {
+      launchpadContractConfigured: false,
+      launchpadContractAddress: null as string | null,
+      totalEvents: 0,
+      networks: [] as Array<{
+        networkId: string;
+        eventCount: number;
+        lastIndexedBlock: string | null;
+        lastIndexedAt: string | null;
+      }>,
+    };
 
-    const [activeKillSwitches, activeAutoPilotWallets, lastPulseRaw, execPulseRaw] = await Promise.all([
+    const [activeKillSwitches, activeAutoPilotWallets, lastPulseRaw, execPulseRaw, platformCfg] = await Promise.all([
       defaultKillSwitchDbAdapter.getActiveKillSwitches().catch(() => []),
       listActiveAutoPilotWallets().catch(() => []),
       upstashRedis.isConfigured()
@@ -83,7 +94,13 @@ export async function GET(req: NextRequest) {
       upstashRedis.isConfigured()
         ? upstashRedis.get<string>('agent:execution:last_pulse').catch(() => null)
         : Promise.resolve(null),
+      defaultBillingDbAdapter.getPlatformFeeAndRiskConfig().catch(() => null),
     ]);
+
+    if (platformCfg?.launchpadContractAddress && /^0x[a-fA-F0-9]{40}$/.test(platformCfg.launchpadContractAddress)) {
+      chainEventsMirror.launchpadContractConfigured = true;
+      chainEventsMirror.launchpadContractAddress = platformCfg.launchpadContractAddress;
+    }
 
     let lastPulseAt: string | null = null;
     if (lastPulseRaw) {
@@ -111,7 +128,7 @@ export async function GET(req: NextRequest) {
         await pool.query('SELECT 1');
         dbConnected = true;
 
-        const [intentsRes, subsRes, lockRes, execPlaneRes] = await Promise.all([
+        const [intentsRes, subsRes, lockRes, execPlaneRes, chainMirrorRes] = await Promise.all([
           pool.query(
             `SELECT status, COUNT(*)::int AS cnt
              FROM trade_intents
@@ -162,7 +179,30 @@ export async function GET(req: NextRequest) {
                FROM trade_intents ti`
             )
             .catch(() => ({ rows: [{ pending_cnt: 0, stale_unexec_cnt: 0, last_exec_at: null }] })),
+          pool
+            .query(
+              `SELECT
+                 network_id,
+                 COUNT(*)::int AS cnt,
+                 MAX(block_number)::text AS last_block,
+                 MAX(indexed_at) AS last_indexed_at
+               FROM chain_events
+               GROUP BY network_id
+               ORDER BY network_id ASC`
+            )
+            .catch(() => ({ rows: [] })),
         ]);
+
+        for (const row of chainMirrorRes.rows) {
+          const cnt = Number(row.cnt || 0);
+          chainEventsMirror.totalEvents += cnt;
+          chainEventsMirror.networks.push({
+            networkId: String(row.network_id || 'unknown'),
+            eventCount: cnt,
+            lastIndexedBlock: row.last_block ? String(row.last_block) : null,
+            lastIndexedAt: row.last_indexed_at ? new Date(row.last_indexed_at).toISOString() : null,
+          });
+        }
 
         const advisoryLockHeld = Boolean(lockRes.rows[0]?.held);
         const cfFresh =
@@ -230,6 +270,7 @@ export async function GET(req: NextRequest) {
           },
           aiEngine,
           executionPlane,
+          chainEventsMirror,
           preflight,
         },
         timestamp: new Date().toISOString(),

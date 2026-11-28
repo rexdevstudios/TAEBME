@@ -9,7 +9,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { requireCapability } from '@packages/auth/session';
-import { defaultBillingDbAdapter } from '@packages/shared/db-pool';
+import { defaultBillingDbAdapter, ensureUserEntity, getDbPool } from '@packages/shared/db-pool';
 import {
   buildSessionAllowanceTypedData,
   validateSessionAllowanceSpec,
@@ -17,6 +17,115 @@ import {
 } from '@packages/agent/session-allowance';
 
 export const dynamic = 'force-dynamic';
+
+export interface PersistedSessionAllowanceRecord {
+  standard: 'ERC-4337/ERC-7715';
+  delegateAddress: string;
+  chainId: number;
+  planId: string;
+  effectiveDailySpendCapUsd: number;
+  expiresAtIso: string;
+  allowedContracts: string[];
+  allowedActions: string[];
+  digest: string;
+  recoveredSigner: string;
+  signatureVerified: true;
+  signedAt: string;
+  isExpired?: boolean;
+}
+
+const inMemorySignedDelegations = new Map<string, PersistedSessionAllowanceRecord>();
+
+export async function GET(req: NextRequest) {
+  try {
+    let auth;
+    try {
+      auth = await requireCapability(req, 'CONNECT_WALLET');
+    } catch (authErr: unknown) {
+      const msg = authErr instanceof Error ? authErr.message : String(authErr);
+      const isForbidden = msg.includes('RBAC_FORBIDDEN') || msg.includes('AUTH_ACCOUNT');
+      return NextResponse.json(
+        {
+          success: false,
+          error: isForbidden ? `FORBIDDEN: ${msg}` : `UNAUTHORIZED: ${msg}`,
+          timestamp: new Date().toISOString(),
+        },
+        { status: isForbidden ? 403 : 401 }
+      );
+    }
+
+    const normWallet = auth.walletAddress.trim().toLowerCase();
+    let latest: PersistedSessionAllowanceRecord | null = null;
+    const pool = getDbPool();
+
+    if (pool) {
+      try {
+        const validUserId = await ensureUserEntity(pool, auth.walletAddress);
+        const res = await pool.query(
+          `SELECT payload_after, created_at
+           FROM audit_logs
+           WHERE actor_id = $1
+             AND action = 'SESSION_ALLOWANCE_EIP712_SIGNED'
+             AND payload_after IS NOT NULL
+           ORDER BY created_at DESC
+           LIMIT 1`,
+          [validUserId]
+        );
+        const row = res.rows[0];
+        if (row?.payload_after && typeof row.payload_after === 'object') {
+          const p = row.payload_after as Record<string, unknown>;
+          const expiresAtIso = String(p.expiresAtIso || '');
+          latest = {
+            standard: 'ERC-4337/ERC-7715',
+            delegateAddress: String(p.delegateAddress || ''),
+            chainId: Number(p.chainId || 8453),
+            planId: String(p.planId || 'FREE'),
+            effectiveDailySpendCapUsd: Number(p.effectiveDailySpendCapUsd || 0),
+            expiresAtIso,
+            allowedContracts: Array.isArray(p.allowedContracts) ? p.allowedContracts.map(String) : [],
+            allowedActions: Array.isArray(p.allowedActions) ? p.allowedActions.map(String) : [],
+            digest: String(p.digest || ''),
+            recoveredSigner: String(p.recoveredSigner || auth.walletAddress),
+            signatureVerified: true,
+            signedAt: String(p.signedAt || (row.created_at ? new Date(row.created_at).toISOString() : new Date().toISOString())),
+            isExpired: expiresAtIso ? Date.parse(expiresAtIso) <= Date.now() : false,
+          };
+        }
+      } catch (dbErr: unknown) {
+        console.warn('[GET /api/agent/session-allowance] DB read fallback:', dbErr instanceof Error ? dbErr.message : dbErr);
+      }
+    }
+
+    if (!latest && inMemorySignedDelegations.has(normWallet)) {
+      const mem = inMemorySignedDelegations.get(normWallet)!;
+      latest = {
+        ...mem,
+        isExpired: mem.expiresAtIso ? Date.parse(mem.expiresAtIso) <= Date.now() : false,
+      };
+    }
+
+    return NextResponse.json(
+      {
+        success: true,
+        data: {
+          walletAddress: auth.walletAddress,
+          activeDelegation: latest,
+        },
+        timestamp: new Date().toISOString(),
+      },
+      { status: 200 }
+    );
+  } catch (err: unknown) {
+    return NextResponse.json(
+      {
+        success: false,
+        error: err instanceof Error ? err.message : 'SESSION_ALLOWANCE_READ_ERROR',
+        timestamp: new Date().toISOString(),
+      },
+      { status: 500 }
+    );
+  }
+}
 
 export async function POST(req: NextRequest) {
   try {
@@ -98,12 +207,49 @@ export async function POST(req: NextRequest) {
       recoveredSigner = sigCheck.recoveredAddress;
     }
 
+    const auditSummary = `ERC-7715 spec ${signatureVerified ? 'EIP-712 cryptographically signed' : 'validated'} (cap=$${validated.effectiveDailySpendCapUsd}/day, chain=${validated.chainId}, actions=${validated.allowedActions.join(',')}, digest=${eip712TypedData.digest.slice(0, 14)})`;
+
+    if (signatureVerified) {
+      const persistedRecord: PersistedSessionAllowanceRecord = {
+        standard: validated.standard,
+        delegateAddress: validated.delegateAddress,
+        chainId: validated.chainId,
+        planId: validated.planId,
+        effectiveDailySpendCapUsd: validated.effectiveDailySpendCapUsd,
+        expiresAtIso: validated.expiresAtIso,
+        allowedContracts: validated.allowedContracts,
+        allowedActions: validated.allowedActions,
+        digest: eip712TypedData.digest,
+        recoveredSigner: recoveredSigner || auth.walletAddress,
+        signatureVerified: true,
+        signedAt: new Date().toISOString(),
+      };
+      inMemorySignedDelegations.set(auth.walletAddress.trim().toLowerCase(), persistedRecord);
+
+      const pool = getDbPool();
+      if (pool) {
+        try {
+          const validUserId = await ensureUserEntity(pool, auth.walletAddress);
+          await pool.query(
+            `INSERT INTO audit_logs (actor_id, action, entity_id, payload_after, reason, created_at)
+             VALUES ($1, 'SESSION_ALLOWANCE_EIP712_SIGNED', NULL, $2::jsonb, $3, NOW())`,
+            [validUserId, JSON.stringify(persistedRecord), auditSummary]
+          );
+        } catch (persistErr: unknown) {
+          console.warn(
+            '[POST /api/agent/session-allowance] audit_logs persist warning:',
+            persistErr instanceof Error ? persistErr.message : persistErr
+          );
+        }
+      }
+    }
+
     await defaultBillingDbAdapter
       .createAuditLog(
         auth.walletAddress,
         signatureVerified ? 'SESSION_ALLOWANCE_EIP712_SIGNED' : 'SESSION_ALLOWANCE_PREPARED',
         validated.delegateAddress,
-        `ERC-7715 spec ${signatureVerified ? 'EIP-712 cryptographically signed' : 'validated'} (cap=$${validated.effectiveDailySpendCapUsd}/day, chain=${validated.chainId}, actions=${validated.allowedActions.join(',')}, digest=${eip712TypedData.digest.slice(0, 14)})`
+        auditSummary
       )
       .catch(() => {});
 
