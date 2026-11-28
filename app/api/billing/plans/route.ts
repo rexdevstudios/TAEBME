@@ -160,27 +160,39 @@ export async function POST(req: NextRequest) {
     const body = await req.json().catch(() => ({}));
 
     if (body?.action === 'update-platform-config') {
-      const updatedCfg = await defaultBillingDbAdapter.setPlatformFeeAndRiskConfig({
-        studioCostCr: body.studioCostCr !== undefined ? Number(body.studioCostCr) : undefined,
-        deskCostCr: body.deskCostCr !== undefined ? Number(body.deskCostCr) : undefined,
-        launchCostCr: body.launchCostCr !== undefined ? Number(body.launchCostCr) : undefined,
-        maxOrderValueUsd: body.maxOrderValueUsd !== undefined ? Number(body.maxOrderValueUsd) : undefined,
-        maxDailyLossUsd: body.maxDailyLossUsd !== undefined ? Number(body.maxDailyLossUsd) : undefined,
-        maxSlippagePct: body.maxSlippagePct !== undefined ? Number(body.maxSlippagePct) : undefined,
-        dexSwapFeeBps: body.dexSwapFeeBps !== undefined ? Number(body.dexSwapFeeBps) : undefined,
-        treasuryWallet: typeof body.treasuryWallet === 'string' ? body.treasuryWallet.trim() : undefined,
-        launchpadContractAddress:
-          typeof body.launchpadContractAddress === 'string' ? body.launchpadContractAddress.trim() : undefined,
-        aiFeatureWeights:
-          body.aiFeatureWeights && typeof body.aiFeatureWeights === 'object' ? body.aiFeatureWeights : undefined,
-        actorId: auth.walletAddress || auth.user.userId,
-      });
+      try {
+        const updatedCfg = await defaultBillingDbAdapter.setPlatformFeeAndRiskConfig({
+          studioCostCr: body.studioCostCr !== undefined ? Number(body.studioCostCr) : undefined,
+          deskCostCr: body.deskCostCr !== undefined ? Number(body.deskCostCr) : undefined,
+          launchCostCr: body.launchCostCr !== undefined ? Number(body.launchCostCr) : undefined,
+          maxOrderValueUsd: body.maxOrderValueUsd !== undefined ? Number(body.maxOrderValueUsd) : undefined,
+          maxDailyLossUsd: body.maxDailyLossUsd !== undefined ? Number(body.maxDailyLossUsd) : undefined,
+          maxSlippagePct: body.maxSlippagePct !== undefined ? Number(body.maxSlippagePct) : undefined,
+          dexSwapFeeBps: body.dexSwapFeeBps !== undefined ? Number(body.dexSwapFeeBps) : undefined,
+          treasuryWallet: typeof body.treasuryWallet === 'string' ? body.treasuryWallet.trim() : undefined,
+          launchpadContractAddress:
+            typeof body.launchpadContractAddress === 'string' ? body.launchpadContractAddress.trim() : undefined,
+          aiFeatureWeights:
+            body.aiFeatureWeights && typeof body.aiFeatureWeights === 'object' ? body.aiFeatureWeights : undefined,
+          actorId: auth.walletAddress || auth.user.userId,
+        });
 
-      return NextResponse.json({
-        success: true,
-        data: updatedCfg,
-        timestamp: new Date().toISOString(),
-      });
+        return NextResponse.json({
+          success: true,
+          data: updatedCfg,
+          timestamp: new Date().toISOString(),
+        });
+      } catch (cfgErr: unknown) {
+        const msg = cfgErr instanceof Error ? cfgErr.message : 'INVALID_PLATFORM_CONFIG';
+        const isValidationErr =
+          msg.includes('PROHIBITED_TREASURY_ADDRESS') ||
+          msg.includes('ZERO_ADDRESS_PROHIBITED') ||
+          msg.includes('DUMMY_CONTRACT_REJECTED');
+        return NextResponse.json(
+          { success: false, error: msg, timestamp: new Date().toISOString() },
+          { status: isValidationErr ? 400 : 500 }
+        );
+      }
     }
 
     const rawPlan = typeof body?.planId === 'string' ? body.planId.trim().toUpperCase() : '';

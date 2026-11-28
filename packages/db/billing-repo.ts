@@ -108,6 +108,35 @@ export interface PlatformFeeAndRiskConfig {
   updatedAt?: string;
 }
 
+const PROHIBITED_TREASURY_LOWER = '0x408fca5f7abf0a1c014bf12095fbd3c0e4131621';
+const ZERO_EVM_ADDRESS_LOWER = '0x0000000000000000000000000000000000000000';
+const DUMMY_EVM_ADDRESS_LOWER = '0x1111111111111111111111111111111111111111';
+
+function assertSafePlatformEvmAddress(addr: string, fieldName: 'treasuryWallet' | 'launchpadContractAddress'): void {
+  const lower = addr.trim().toLowerCase();
+  if (lower === ZERO_EVM_ADDRESS_LOWER) {
+    throw new Error(`ZERO_ADDRESS_PROHIBITED: ${fieldName} cannot be the zero address.`);
+  }
+  if (lower === PROHIBITED_TREASURY_LOWER) {
+    throw new Error(`PROHIBITED_TREASURY_ADDRESS: ${fieldName} matches permanently blocked compromised address.`);
+  }
+  if (lower === DUMMY_EVM_ADDRESS_LOWER) {
+    throw new Error(`DUMMY_CONTRACT_REJECTED: ${fieldName} cannot be a dummy placeholder address (0x111...111).`);
+  }
+}
+
+function isSafePlatformEvmAddress(addr: string | undefined): addr is string {
+  if (typeof addr !== 'string') return false;
+  const trimmed = addr.trim();
+  if (!/^0x[a-fA-F0-9]{40}$/.test(trimmed)) return false;
+  const lower = trimmed.toLowerCase();
+  return (
+    lower !== ZERO_EVM_ADDRESS_LOWER &&
+    lower !== PROHIBITED_TREASURY_LOWER &&
+    lower !== DUMMY_EVM_ADDRESS_LOWER
+  );
+}
+
 export class PostgresBillingDbAdapter implements BillingDbAdapter {
   private readonly deps?: BillingRepoDeps;
   private inMemorySubscriptions: Map<string, SubscriptionRecord> = new Map();
@@ -195,11 +224,11 @@ export class PostgresBillingDbAdapter implements BillingDbAdapter {
             if (Number.isFinite(Number(cfg.maxDailyLossUsd))) base.maxDailyLossUsd = Math.max(50, Math.round(Number(cfg.maxDailyLossUsd)));
             if (Number.isFinite(Number(cfg.maxSlippagePct))) base.maxSlippagePct = Math.max(0.1, Math.min(10, Number(cfg.maxSlippagePct)));
             if (Number.isFinite(Number(cfg.dexSwapFeeBps))) base.dexSwapFeeBps = Math.max(0, Math.min(100, Math.round(Number(cfg.dexSwapFeeBps))));
-            if (typeof cfg.treasuryWallet === 'string' && /^0x[a-fA-F0-9]{40}$/.test(cfg.treasuryWallet)) {
-              base.treasuryWallet = cfg.treasuryWallet;
+            if (isSafePlatformEvmAddress(cfg.treasuryWallet)) {
+              base.treasuryWallet = cfg.treasuryWallet.trim();
             }
-            if (typeof cfg.launchpadContractAddress === 'string' && /^0x[a-fA-F0-9]{40}$/.test(cfg.launchpadContractAddress)) {
-              base.launchpadContractAddress = cfg.launchpadContractAddress;
+            if (isSafePlatformEvmAddress(cfg.launchpadContractAddress)) {
+              base.launchpadContractAddress = cfg.launchpadContractAddress.trim();
             }
             if (cfg.aiFeatureWeights && typeof cfg.aiFeatureWeights === 'object') {
               base.aiFeatureWeights = normalizeAiFeatureWeights(cfg.aiFeatureWeights);
@@ -212,12 +241,28 @@ export class PostgresBillingDbAdapter implements BillingDbAdapter {
         // Fallback to in-memory
       }
     }
+    if (!isSafePlatformEvmAddress(base.launchpadContractAddress)) {
+      const envContract =
+        process.env.LAUNCHPAD_CONTRACT_ADDRESS?.trim() ||
+        process.env.NEXT_PUBLIC_LAUNCHPAD_CONTRACT_ADDRESS?.trim();
+      if (isSafePlatformEvmAddress(envContract)) {
+        base.launchpadContractAddress = envContract;
+      } else {
+        base.launchpadContractAddress = undefined;
+      }
+    }
     return base;
   }
 
   async setPlatformFeeAndRiskConfig(
     params: Partial<PlatformFeeAndRiskConfig> & { actorId: string }
   ): Promise<PlatformFeeAndRiskConfig> {
+    if (typeof params.treasuryWallet === 'string' && params.treasuryWallet.trim() !== '') {
+      assertSafePlatformEvmAddress(params.treasuryWallet, 'treasuryWallet');
+    }
+    if (typeof params.launchpadContractAddress === 'string' && params.launchpadContractAddress.trim() !== '') {
+      assertSafePlatformEvmAddress(params.launchpadContractAddress, 'launchpadContractAddress');
+    }
     const current = await this.getPlatformFeeAndRiskConfig();
     const updated: PlatformFeeAndRiskConfig = {
       studioCostCr: params.studioCostCr !== undefined ? Math.max(0, Math.round(Number(params.studioCostCr))) : current.studioCostCr,

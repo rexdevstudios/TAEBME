@@ -1693,6 +1693,32 @@ async function runSimulationSuite() {
     'Atomic Foundry Base Mainnet deploy script enforces on-chain Safe bytecode guard and atomic ownership transfer'
   );
 
+  // -------------------------------------------------------------------------
+  // SCENARIO 63: LAUNCHPAD_CONTRACT_ADDRESS Env Fallback & Prohibited Guard (Phase FU)
+  // -------------------------------------------------------------------------
+  console.log('\n--- [SCENARIO 63: LAUNCHPAD_CONTRACT_ADDRESS Env Fallback & Prohibited Guard] ---');
+  const { PostgresBillingDbAdapter: FuBillingAdapter } = await import('../packages/db/billing-repo');
+  const fuAdapter = new FuBillingAdapter();
+  let fuBlockedProhibited = false;
+  try {
+    await fuAdapter.setPlatformFeeAndRiskConfig({
+      treasuryWallet: '0x408Fca5F7ABf0A1C014Bf12095FbD3c0e4131621',
+      actorId: 'sim-admin',
+    });
+  } catch (e: any) {
+    fuBlockedProhibited = String(e?.message || '').includes('PROHIBITED_TREASURY_ADDRESS');
+  }
+  const prevFuEnv = process.env.LAUNCHPAD_CONTRACT_ADDRESS;
+  process.env.LAUNCHPAD_CONTRACT_ADDRESS = '0x5aFe000000000000000000000000000000000203';
+  const fuCfg = await fuAdapter.getPlatformFeeAndRiskConfig();
+  if (prevFuEnv === undefined) delete process.env.LAUNCHPAD_CONTRACT_ADDRESS;
+  else process.env.LAUNCHPAD_CONTRACT_ADDRESS = prevFuEnv;
+  assert(
+    fuBlockedProhibited === true &&
+      fuCfg.launchpadContractAddress === '0x5aFe000000000000000000000000000000000203',
+    'Platform config resolves LAUNCHPAD_CONTRACT_ADDRESS env fallback and blocks PROHIBITED_TREASURY fail-closed'
+  );
+
   console.log('\n================================================================');
   console.log(`  🎉 SIMULATION SUITE COMPLETED: ${passed} PASSED, ${failed} FAILED`);
   console.log('================================================================\n');
