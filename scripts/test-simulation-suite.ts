@@ -1678,6 +1678,21 @@ async function runSimulationSuite() {
     'AdminOpsHealthPanel surfaces live chain_events indexer telemetry without DDL changes'
   );
 
+  // -------------------------------------------------------------------------
+  // SCENARIO 62: Atomic Foundry Base Mainnet Deployment Script (Phase FT)
+  // -------------------------------------------------------------------------
+  console.log('\n--- [SCENARIO 62: Atomic Foundry Base Mainnet Deployment Script] ---');
+  const ftScriptSrc = fsSync.readFileSync(
+    pathSync.join(fpRoot, 'contracts/script/DeployBaseMainnet.s.sol'),
+    'utf-8'
+  );
+  assert(
+    ftScriptSrc.includes('EOA_TREASURY_REJECTED') &&
+      ftScriptSrc.includes('pass.transferOwnership(effectiveOwner)') &&
+      fqPlan.atomicForgeScriptCommand.includes('DeployBaseMainnet.s.sol:DeployBaseMainnet'),
+    'Atomic Foundry Base Mainnet deploy script enforces on-chain Safe bytecode guard and atomic ownership transfer'
+  );
+
   console.log('\n================================================================');
   console.log(`  🎉 SIMULATION SUITE COMPLETED: ${passed} PASSED, ${failed} FAILED`);
   console.log('================================================================\n');

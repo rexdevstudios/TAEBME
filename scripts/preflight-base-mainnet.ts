@@ -72,7 +72,10 @@ async function main() {
     adminSigner: adminSignerEnv,
   });
 
-  console.log(`\n[4] Deterministic 5-Step Base Mainnet Deployment Plan (Chain ID ${BASE_MAINNET_CHAIN_ID}):`);
+  console.log(`\n[4] Atomic 1-Command Foundry Deployment (Hardware-Wallet / Keystore Ready):`);
+  console.log(`    ${plan.atomicForgeScriptCommand}`);
+
+  console.log(`\n[5] Deterministic 5-Step Base Mainnet Deployment Plan (Chain ID ${BASE_MAINNET_CHAIN_ID}):`);
   for (const step of plan.steps) {
     console.log(`    Step ${step.order}: ${step.name}`);
     console.log(`      Verify: ${step.verifyCommand}`);

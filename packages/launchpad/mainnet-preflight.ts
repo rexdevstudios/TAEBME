@@ -220,6 +220,7 @@ export interface BaseMainnetDeploymentPlan {
   dexRouter: string;
   dexFactory: string;
   weth: string;
+  atomicForgeScriptCommand: string;
   steps: MainnetDeploymentStep[];
   postDeployChecklist: string[];
 }
@@ -325,6 +326,10 @@ export function buildBaseMainnetDeploymentPlan(params: {
     'Run `bun run verify:live:all` and verify `/api/cron/chain-events-sync` mirrors live Base Mainnet events into `chain_events`.',
   ];
 
+  const atomicForgeScriptCommand =
+    `MAINNET_SAFE_TREASURY_ADDRESS=${treasury} MAINNET_SAFE_OWNER_ADDRESS=${traderPassOwner} ADMIN_WALLET_PUBLIC_ADDRESS=${adminSigner} MAINNET_TOKEN_NAME="${tokenName}" MAINNET_TOKEN_SYMBOL="${tokenSymbol}" ` +
+    'forge script contracts/script/DeployBaseMainnet.s.sol:DeployBaseMainnet --rpc-url https://mainnet.base.org --chain-id 8453 --account <keystore-or-use---ledger> --broadcast --verify';
+
   return {
     chainId: BASE_MAINNET_CHAIN_ID,
     network: 'base-mainnet',
@@ -334,6 +339,7 @@ export function buildBaseMainnetDeploymentPlan(params: {
     dexRouter: router,
     dexFactory: factory,
     weth: CANONICAL_BASE_WETH,
+    atomicForgeScriptCommand,
     steps,
     postDeployChecklist,
   };
