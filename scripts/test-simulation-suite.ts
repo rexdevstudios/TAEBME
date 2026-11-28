@@ -1719,6 +1719,51 @@ async function runSimulationSuite() {
     'Platform config resolves LAUNCHPAD_CONTRACT_ADDRESS env fallback and blocks PROHIBITED_TREASURY fail-closed'
   );
 
+  // -------------------------------------------------------------------------
+  // SCENARIO 64: Dual-ABI Core Event Mirror, startBlock & EIP-712 Revoke (Phase FV)
+  // -------------------------------------------------------------------------
+  console.log('\n--- [SCENARIO 64: Dual-ABI Core Event Mirror, startBlock & EIP-712 Revoke] ---');
+  const { encodeEventTopics: fvEncodeTopics, encodeAbiParameters: fvEncodeParams, parseAbiParameters: fvParseParams } =
+    await import('viem');
+  const { LAUNCHPAD_EVENT_ABIS: fvAbis, decodeLaunchpadEventLog: fvDecodeLog } = await import(
+    '../packages/launchpad/chain-event-mirror'
+  );
+  const fvPoolAddr = '0x7777777777777777777777777777777777777777';
+  const fvMigTopics = fvEncodeTopics({
+    abi: fvAbis,
+    eventName: 'LiquidityMigrated',
+    args: {
+      pool: fvPoolAddr,
+      treasury: '0x8888888888888888888888888888888888888888',
+      lpRecipient: '0x000000000000000000000000000000000000dEaD',
+    },
+  });
+  const fvMigData = fvEncodeParams(fvParseParams('uint256, uint256, uint256'), [100n, 23n * 10n ** 18n, 24n * 10n ** 16n]);
+  const fvDecoded = fvDecodeLog(
+    {
+      address: '0x3333333333333333333333333333333333333333',
+      topics: fvMigTopics as `0x${string}`[],
+      data: fvMigData,
+      blockNumber: 12050n,
+      transactionHash: ('0x' + 'cc'.repeat(32)) as `0x${string}`,
+      logIndex: 0,
+    },
+    '0x5aFe000000000000000000000000000000000203'
+  );
+  const fvStartWin = computeIncrementalBlockWindow({
+    lastIndexedBlock: null,
+    latestBlock: 50000n,
+    startBlock: 12000n,
+    maxBlockSpan: 2000n,
+  });
+  assert(
+    fvDecoded?.eventName === 'LiquidityMigrated' &&
+      fvDecoded?.poolAddress?.toLowerCase() === fvPoolAddr &&
+      fvStartWin?.fromBlock === 12000n &&
+      fvStartWin?.toBlock === 13999n,
+    'Dual-ABI mirror decodes BondingCurveLaunchpadCore LiquidityMigrated and honors cold-start startBlock'
+  );
+
   console.log('\n================================================================');
   console.log(`  🎉 SIMULATION SUITE COMPLETED: ${passed} PASSED, ${failed} FAILED`);
   console.log('================================================================\n');

@@ -1,17 +1,19 @@
 /**
  * packages/launchpad/chain-event-mirror.ts
  *
- * Stateless, Idempotent On-Chain Event Mirror Engine (Phase FN).
- * - Decodes BondingCurveLaunchpad.sol events (`TokenCreated`, `TokenPurchased`, `TokenGraduated`) via viem.
+ * Stateless, Idempotent On-Chain Event Mirror Engine (Phase FN + Phase FV Dual-ABI).
+ * - Decodes BOTH Legacy `BondingCurveLaunchpad.sol` events (`TokenCreated`, `TokenPurchased`, `TokenGraduated`)
+ *   AND Canonical Base Mainnet `BondingCurveLaunchpadCore.sol` events (`TokensPurchased`, `GraduationTriggered`, `LiquidityMigrated`) via viem.
  * - Uses deterministic SHA-256 UUIDs for `chain_events.id` so `ON CONFLICT (id) DO NOTHING`
  *   guarantees atomic idempotency with ZERO database DDL migrations.
- * - Enforces finality lag (anti-reorg) and bounded `maxBlockSpan` for safe serverless `eth_getLogs`.
+ * - Enforces finality lag (anti-reorg), optional cold-start `startBlock`, and bounded `maxBlockSpan`.
  */
 
 import crypto from 'crypto';
-import { decodeEventLog, formatEther, parseAbiItem, type Log } from 'viem';
+import { decodeEventLog, formatEther, parseAbiItem } from 'viem';
 
 export const LAUNCHPAD_EVENT_ABIS = [
+  // Legacy BondingCurveLaunchpad.sol events
   parseAbiItem(
     'event TokenCreated(address indexed tokenAddress, address indexed creator, string name, string symbol, uint256 totalSupply, uint8 mode, uint256 graduationThresholdWei)'
   ),
@@ -21,9 +23,25 @@ export const LAUNCHPAD_EVENT_ABIS = [
   parseAbiItem(
     'event TokenGraduated(address indexed tokenAddress, uint256 totalRaisedWei, uint256 totalTokensSold)'
   ),
+  // Canonical Base Mainnet BondingCurveLaunchpadCore.sol (LaunchpadStorage.sol) events
+  parseAbiItem(
+    'event TokensPurchased(address indexed buyer, uint256 tokensBought, uint256 costWei, uint256 totalRaisedWei, uint256 newSupply)'
+  ),
+  parseAbiItem(
+    'event GraduationTriggered(uint256 totalRaisedWei, uint256 tokensSold, uint256 poolTokens, uint256 poolEth, uint256 feeEth)'
+  ),
+  parseAbiItem(
+    'event LiquidityMigrated(address indexed pool, uint256 poolTokens, uint256 poolEth, uint256 feeEth, address indexed treasury, address indexed lpRecipient)'
+  ),
 ] as const;
 
-export type MirroredLaunchpadEventName = 'TokenCreated' | 'TokenPurchased' | 'TokenGraduated';
+export type MirroredLaunchpadEventName =
+  | 'TokenCreated'
+  | 'TokenPurchased'
+  | 'TokenGraduated'
+  | 'TokensPurchased'
+  | 'GraduationTriggered'
+  | 'LiquidityMigrated';
 
 export interface MirroredLaunchpadEvent {
   eventName: MirroredLaunchpadEventName;
@@ -37,8 +55,12 @@ export interface MirroredLaunchpadEvent {
   amountTokensWei?: string;
   costWei?: string;
   newTotalRaisedWei?: string;
+  newSupplyWei?: string;
   totalRaisedWei?: string;
   totalTokensSoldWei?: string;
+  poolAddress?: string;
+  poolEthWei?: string;
+  feeEthWei?: string;
   name?: string;
   symbol?: string;
 }
@@ -72,11 +94,13 @@ export function computeDeterministicChainEventId(
 
 /**
  * Computes a bounded, reorg-safe incremental `[fromBlock, toBlock]` scan window.
+ * Supports optional cold-start `startBlock` (e.g. LAUNCHPAD_DEPLOY_BLOCK) when `lastIndexedBlock === null`.
  * Returns `null` when the cursor is already caught up to `safeHead`.
  */
 export function computeIncrementalBlockWindow(params: {
   lastIndexedBlock: bigint | null;
   latestBlock: bigint;
+  startBlock?: bigint | null;
   maxBlockSpan?: bigint;
   finalityLag?: bigint;
 }): BlockSyncWindow | null {
@@ -88,7 +112,11 @@ export function computeIncrementalBlockWindow(params: {
 
   let fromBlock: bigint;
   if (params.lastIndexedBlock === null) {
-    fromBlock = safeHead >= maxSpan ? safeHead - maxSpan + 1n : 0n;
+    if (params.startBlock !== undefined && params.startBlock !== null && params.startBlock >= 0n) {
+      fromBlock = params.startBlock;
+    } else {
+      fromBlock = safeHead >= maxSpan ? safeHead - maxSpan + 1n : 0n;
+    }
   } else {
     fromBlock = params.lastIndexedBlock + 1n;
   }
@@ -103,17 +131,21 @@ export function computeIncrementalBlockWindow(params: {
 }
 
 /**
- * Pure viem ABI decoder for `BondingCurveLaunchpad.sol` event logs.
+ * Pure viem Dual-ABI decoder for Legacy `BondingCurveLaunchpad.sol` AND Canonical `BondingCurveLaunchpadCore.sol`.
+ * Pass `fallbackTokenAddress` (resolved from `core.token()`) for single-token Core contracts.
  * Returns `null` for unrecognized or malformed logs without throwing.
  */
-export function decodeLaunchpadEventLog(log: {
-  address?: string;
-  data: `0x${string}`;
-  topics: readonly `0x${string}`[];
-  blockNumber?: bigint | null;
-  transactionHash?: `0x${string}` | null;
-  logIndex?: number | null;
-}): MirroredLaunchpadEvent | null {
+export function decodeLaunchpadEventLog(
+  log: {
+    address?: string;
+    data: `0x${string}`;
+    topics: readonly `0x${string}`[];
+    blockNumber?: bigint | null;
+    transactionHash?: `0x${string}` | null;
+    logIndex?: number | null;
+  },
+  fallbackTokenAddress?: string | null
+): MirroredLaunchpadEvent | null {
   if (!log.topics || log.topics.length === 0 || !log.transactionHash || log.blockNumber === null || log.blockNumber === undefined) {
     return null;
   }
@@ -126,7 +158,14 @@ export function decodeLaunchpadEventLog(log: {
     }) as { eventName?: string; args?: Record<string, any> };
 
     const args = (decoded.args || {}) as Record<string, any>;
-    const tokenAddress = typeof args.tokenAddress === 'string' ? args.tokenAddress : '';
+    const cleanFallback =
+      typeof fallbackTokenAddress === 'string' && /^0x[a-fA-F0-9]{40}$/.test(fallbackTokenAddress.trim())
+        ? fallbackTokenAddress.trim()
+        : '';
+    const tokenAddress =
+      typeof args.tokenAddress === 'string' && args.tokenAddress
+        ? args.tokenAddress
+        : cleanFallback || String(log.address || '');
     if (!tokenAddress) return null;
 
     const base = {
@@ -137,6 +176,7 @@ export function decodeLaunchpadEventLog(log: {
       logIndex: Number(log.logIndex ?? 0),
     };
 
+    // Legacy events
     if (decoded.eventName === 'TokenPurchased') {
       return {
         ...base,
@@ -167,6 +207,40 @@ export function decodeLaunchpadEventLog(log: {
       };
     }
 
+    // Canonical Base Mainnet BondingCurveLaunchpadCore.sol events
+    if (decoded.eventName === 'TokensPurchased') {
+      return {
+        ...base,
+        eventName: 'TokensPurchased',
+        buyer: typeof args.buyer === 'string' ? args.buyer : undefined,
+        amountTokensWei: args.tokensBought !== undefined ? String(args.tokensBought) : undefined,
+        costWei: args.costWei !== undefined ? String(args.costWei) : undefined,
+        newTotalRaisedWei: args.totalRaisedWei !== undefined ? String(args.totalRaisedWei) : undefined,
+        newSupplyWei: args.newSupply !== undefined ? String(args.newSupply) : undefined,
+      };
+    }
+
+    if (decoded.eventName === 'GraduationTriggered') {
+      return {
+        ...base,
+        eventName: 'GraduationTriggered',
+        totalRaisedWei: args.totalRaisedWei !== undefined ? String(args.totalRaisedWei) : undefined,
+        totalTokensSoldWei: args.tokensSold !== undefined ? String(args.tokensSold) : undefined,
+        poolEthWei: args.poolEth !== undefined ? String(args.poolEth) : undefined,
+        feeEthWei: args.feeEth !== undefined ? String(args.feeEth) : undefined,
+      };
+    }
+
+    if (decoded.eventName === 'LiquidityMigrated') {
+      return {
+        ...base,
+        eventName: 'LiquidityMigrated',
+        poolAddress: typeof args.pool === 'string' ? args.pool : undefined,
+        poolEthWei: args.poolEth !== undefined ? String(args.poolEth) : undefined,
+        feeEthWei: args.feeEth !== undefined ? String(args.feeEth) : undefined,
+      };
+    }
+
     return null;
   } catch {
     return null;
@@ -185,7 +259,8 @@ export function weiStringToEthNumber(weiStr?: string): number {
 
 /**
  * Persists decoded launchpad events idempotently into `chain_events` and mirrors
- * monotonic state updates (`raised_amount`, `is_graduated`) into `token_launches`.
+ * monotonic state updates (`raised_amount`, `current_supply`, `is_graduated`, `dex_pair_address`)
+ * into `token_launches` with 0 DDL changes.
  */
 export async function applyMirroredEventsToPostgres(
   pool: { query: (sql: string, params?: unknown[]) => Promise<{ rowCount?: number | null; rows: any[] }> },
@@ -205,8 +280,12 @@ export async function applyMirroredEventsToPostgres(
       ...(ev.amountTokensWei ? { amountTokensWei: ev.amountTokensWei } : {}),
       ...(ev.costWei ? { costWei: ev.costWei } : {}),
       ...(ev.newTotalRaisedWei ? { newTotalRaisedWei: ev.newTotalRaisedWei } : {}),
+      ...(ev.newSupplyWei ? { newSupplyWei: ev.newSupplyWei } : {}),
       ...(ev.totalRaisedWei ? { totalRaisedWei: ev.totalRaisedWei } : {}),
       ...(ev.totalTokensSoldWei ? { totalTokensSoldWei: ev.totalTokensSoldWei } : {}),
+      ...(ev.poolAddress ? { poolAddress: ev.poolAddress } : {}),
+      ...(ev.poolEthWei ? { poolEthWei: ev.poolEthWei } : {}),
+      ...(ev.feeEthWei ? { feeEthWei: ev.feeEthWei } : {}),
       ...(ev.name ? { name: ev.name } : {}),
       ...(ev.symbol ? { symbol: ev.symbol } : {}),
     };
@@ -230,16 +309,26 @@ export async function applyMirroredEventsToPostgres(
       eventsInserted += 1;
     }
 
-    if (ev.eventName === 'TokenPurchased' && ev.newTotalRaisedWei) {
+    if ((ev.eventName === 'TokenPurchased' || ev.eventName === 'TokensPurchased') && ev.newTotalRaisedWei) {
       const raisedEth = weiStringToEthNumber(ev.newTotalRaisedWei);
-      const updRes = await pool.query(
-        `UPDATE token_launches
-         SET raised_amount = GREATEST(COALESCE(raised_amount, 0), $1::numeric)
-         WHERE LOWER(contract_address) = LOWER($2)`,
-        [raisedEth, ev.tokenAddress]
-      );
+      const supplyNum = ev.newSupplyWei ? weiStringToEthNumber(ev.newSupplyWei) : 0;
+      const updRes =
+        supplyNum > 0
+          ? await pool.query(
+              `UPDATE token_launches
+               SET raised_amount = GREATEST(COALESCE(raised_amount, 0), $1::numeric),
+                   current_supply = GREATEST(COALESCE(current_supply, 0), $2::numeric)
+               WHERE LOWER(contract_address) = LOWER($3)`,
+              [raisedEth, supplyNum, ev.tokenAddress]
+            )
+          : await pool.query(
+              `UPDATE token_launches
+               SET raised_amount = GREATEST(COALESCE(raised_amount, 0), $1::numeric)
+               WHERE LOWER(contract_address) = LOWER($2)`,
+              [raisedEth, ev.tokenAddress]
+            );
       if ((updRes.rowCount ?? 0) > 0) launchesUpdated += 1;
-    } else if (ev.eventName === 'TokenGraduated') {
+    } else if (ev.eventName === 'TokenGraduated' || ev.eventName === 'GraduationTriggered') {
       const raisedEth = weiStringToEthNumber(ev.totalRaisedWei);
       const updRes = await pool.query(
         `UPDATE token_launches
@@ -248,6 +337,16 @@ export async function applyMirroredEventsToPostgres(
              raised_amount = GREATEST(COALESCE(raised_amount, 0), $1::numeric)
          WHERE LOWER(contract_address) = LOWER($2)`,
         [raisedEth, ev.tokenAddress]
+      );
+      if ((updRes.rowCount ?? 0) > 0) launchesUpdated += 1;
+    } else if (ev.eventName === 'LiquidityMigrated' && ev.poolAddress) {
+      const updRes = await pool.query(
+        `UPDATE token_launches
+         SET is_graduated = true,
+             graduated_at = COALESCE(graduated_at, NOW()),
+             dex_pair_address = COALESCE($1, dex_pair_address)
+         WHERE LOWER(contract_address) = LOWER($2)`,
+        [ev.poolAddress, ev.tokenAddress]
       );
       if ((updRes.rowCount ?? 0) > 0) launchesUpdated += 1;
     }

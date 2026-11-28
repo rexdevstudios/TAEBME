@@ -34,6 +34,7 @@ export function SessionAllowancePanel({ isConnected }: SessionAllowancePanelProp
   const [allowMint, setAllowMint] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [signingEip712, setSigningEip712] = useState(false);
+  const [revoking, setRevoking] = useState(false);
   const [activeDelegation, setActiveDelegation] = useState<ActiveDelegationSummary | null>(null);
   const [preparedData, setPreparedData] = useState<{
     requestBody: Record<string, unknown>;
@@ -222,6 +223,35 @@ export function SessionAllowancePanel({ isConnected }: SessionAllowancePanelProp
     }
   };
 
+  const handleRevokeDelegation = async () => {
+    setRevoking(true);
+    setResultMsg(null);
+    try {
+      const res = await fetch('/api/agent/session-allowance', {
+        method: 'DELETE',
+        credentials: 'same-origin',
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.success) {
+        setResultMsg(`Notice: ${json?.error || `HTTP ${res.status}`}`);
+        return;
+      }
+      setActiveDelegation(null);
+      setPreparedData(null);
+      setResultMsg(
+        tr(
+          'OK: Active EIP-712 Session Allowance revoked immediately.',
+          'OK: Delegasi EIP-712 aktif berhasil dicabut segera.',
+          'OK: 已立即撤销活跃的 EIP-712 会话委托。'
+        )
+      );
+    } catch (err: any) {
+      setResultMsg(`Notice: ${err?.message || 'Revoke error'}`);
+    } finally {
+      setRevoking(false);
+    }
+  };
+
   return (
     <div
       className="bg-panel"
@@ -301,6 +331,22 @@ export function SessionAllowancePanel({ isConnected }: SessionAllowancePanelProp
             Chain {activeDelegation.chainId} · Cap ${activeDelegation.effectiveDailySpendCapUsd}/d · Digest{' '}
             {activeDelegation.digest.slice(0, 12)}...
           </span>
+          <button
+            type="button"
+            disabled={revoking}
+            onClick={() => void handleRevokeDelegation()}
+            className="btn-secondary"
+            style={{
+              padding: '3px 8px',
+              fontSize: '10px',
+              borderColor: 'rgba(239, 68, 68, 0.45)',
+              color: 'var(--color-destructive)',
+            }}
+          >
+            {revoking
+              ? tr('Revoking...', 'Mencabut...', '撤销中...')
+              : tr('Revoke Delegation', 'Cabut Delegasi', '撤销委托')}
+          </button>
         </div>
       )}
 

@@ -23,6 +23,6 @@ describe('Phase FL: Launchpad Two-Row Card Header, Token Chart Tri-Language & Ph
     const ciSrc = fs.readFileSync(path.join(ROOT, '.github/workflows/daily-dual-blackbox.yml'), 'utf8');
     expect(e2eSrc).toContain('/api/user/owned-wallets?includeBalances=1');
     expect(e2eSrc).toContain('creatorEarnings.totalCreatorCredits');
-    expect(ciSrc).toMatch(/Testnet E2E \(5[6-9]\)/);
+    expect(ciSrc).toMatch(/Testnet E2E \((5[6-9]|[6-9][0-9])\)/);
   });
 });

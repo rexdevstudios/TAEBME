@@ -56,23 +56,29 @@ export async function GET(req: NextRequest) {
 
     const normWallet = auth.walletAddress.trim().toLowerCase();
     let latest: PersistedSessionAllowanceRecord | null = null;
+    let revokedAt: string | null = null;
     const pool = getDbPool();
 
     if (pool) {
       try {
         const validUserId = await ensureUserEntity(pool, auth.walletAddress);
         const res = await pool.query(
-          `SELECT payload_after, created_at
+          `SELECT action, payload_after, created_at
            FROM audit_logs
            WHERE actor_id = $1
-             AND action = 'SESSION_ALLOWANCE_EIP712_SIGNED'
+             AND action IN ('SESSION_ALLOWANCE_EIP712_SIGNED', 'SESSION_ALLOWANCE_EIP712_REVOKED')
              AND payload_after IS NOT NULL
            ORDER BY created_at DESC
            LIMIT 1`,
           [validUserId]
         );
         const row = res.rows[0];
-        if (row?.payload_after && typeof row.payload_after === 'object') {
+        if (row?.action === 'SESSION_ALLOWANCE_EIP712_REVOKED') {
+          const p = (row.payload_after || {}) as Record<string, unknown>;
+          revokedAt = String(p.revokedAt || (row.created_at ? new Date(row.created_at).toISOString() : new Date().toISOString()));
+          latest = null;
+          inMemorySignedDelegations.delete(normWallet);
+        } else if (row?.payload_after && typeof row.payload_after === 'object') {
           const p = row.payload_after as Record<string, unknown>;
           const expiresAtIso = String(p.expiresAtIso || '');
           latest = {
@@ -96,7 +102,7 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    if (!latest && inMemorySignedDelegations.has(normWallet)) {
+    if (!latest && !revokedAt && inMemorySignedDelegations.has(normWallet)) {
       const mem = inMemorySignedDelegations.get(normWallet)!;
       latest = {
         ...mem,
@@ -110,6 +116,7 @@ export async function GET(req: NextRequest) {
         data: {
           walletAddress: auth.walletAddress,
           activeDelegation: latest,
+          ...(revokedAt ? { revokedAt } : {}),
         },
         timestamp: new Date().toISOString(),
       },
@@ -271,6 +278,70 @@ export async function POST(req: NextRequest) {
       {
         success: false,
         error: err instanceof Error ? err.message : 'SESSION_ALLOWANCE_ERROR',
+        timestamp: new Date().toISOString(),
+      },
+      { status: 500 }
+    );
+  }
+}
+
+export async function DELETE(req: NextRequest) {
+  try {
+    let auth;
+    try {
+      auth = await requireCapability(req, 'CONNECT_WALLET');
+    } catch (authErr: unknown) {
+      const msg = authErr instanceof Error ? authErr.message : String(authErr);
+      const isForbidden = msg.includes('RBAC_FORBIDDEN') || msg.includes('AUTH_ACCOUNT');
+      return NextResponse.json(
+        {
+          success: false,
+          error: isForbidden ? `FORBIDDEN: ${msg}` : `UNAUTHORIZED: ${msg}`,
+          timestamp: new Date().toISOString(),
+        },
+        { status: isForbidden ? 403 : 401 }
+      );
+    }
+
+    const normWallet = auth.walletAddress.trim().toLowerCase();
+    const revokedAt = new Date().toISOString();
+    inMemorySignedDelegations.delete(normWallet);
+
+    const pool = getDbPool();
+    if (pool) {
+      try {
+        const validUserId = await ensureUserEntity(pool, auth.walletAddress);
+        await pool.query(
+          `INSERT INTO audit_logs (actor_id, action, entity_id, payload_after, reason, created_at)
+           VALUES ($1, 'SESSION_ALLOWANCE_EIP712_REVOKED', NULL, $2::jsonb, $3, NOW())`,
+          [
+            validUserId,
+            JSON.stringify({ revoked: true, revokedAt, walletAddress: auth.walletAddress }),
+            `User revoked active ERC-7715 EIP-712 session allowance at ${revokedAt}`,
+          ]
+        );
+      } catch (dbErr: unknown) {
+        console.warn('[DELETE /api/agent/session-allowance] audit_logs revoke warning:', dbErr instanceof Error ? dbErr.message : dbErr);
+      }
+    }
+
+    return NextResponse.json(
+      {
+        success: true,
+        data: {
+          walletAddress: auth.walletAddress,
+          revoked: true,
+          revokedAt,
+        },
+        timestamp: new Date().toISOString(),
+      },
+      { status: 200 }
+    );
+  } catch (err: unknown) {
+    return NextResponse.json(
+      {
+        success: false,
+        error: err instanceof Error ? err.message : 'SESSION_ALLOWANCE_REVOKE_ERROR',
         timestamp: new Date().toISOString(),
       },
       { status: 500 }

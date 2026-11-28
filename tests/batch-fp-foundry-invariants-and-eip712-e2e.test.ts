@@ -41,6 +41,6 @@ describe('Phase FP: Pre-TVL Foundry Invariant Hardening, Multisig Readiness & Li
     expect(e2eSrc).toContain('INVALID_EIP712_SIGNATURE');
 
     const ciSrc = fs.readFileSync(path.join(ROOT, '.github/workflows/daily-dual-blackbox.yml'), 'utf-8');
-    expect(ciSrc).toMatch(/Testnet E2E \(5[8-9]\)/);
+    expect(ciSrc).toMatch(/Testnet E2E \((5[8-9]|[6-9][0-9])\)/);
   });
 });

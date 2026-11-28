@@ -548,6 +548,23 @@ async function runFullTestnetUsecase() {
       `GET /api/agent/session-allowance hydrated persisted EIP-712 delegation from Neon audit_logs (HTTP ${saGetRes.status})`
     );
 
+    // Phase FV: DELETE /api/agent/session-allowance revokes active delegation immediately
+    const saDelRes = await fetch(`${BASE_URL}/api/agent/session-allowance`, {
+      method: 'DELETE',
+      headers: authHeaders(),
+    });
+    const saAfterDelRes = await fetch(`${BASE_URL}/api/agent/session-allowance`, {
+      method: 'GET',
+      headers: authHeaders(),
+    });
+    const saAfterDelJson: any = await saAfterDelRes.json().catch(() => ({}));
+    assert(
+      saDelRes.status === 200 &&
+        saAfterDelRes.status === 200 &&
+        saAfterDelJson?.data?.activeDelegation === null,
+      `DELETE /api/agent/session-allowance revoked active EIP-712 delegation immediately (HTTP ${saDelRes.status})`
+    );
+
     // =========================================================================
     // STAGE 7: KOL Hub, Active Bounties & Public Transparency
     // =========================================================================

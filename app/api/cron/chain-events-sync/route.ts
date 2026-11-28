@@ -9,6 +9,7 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
+import { parseAbi } from 'viem';
 import { isCronAuthorized } from '@packages/auth/cron-auth';
 import { defaultBillingDbAdapter, getDbPool } from '@packages/shared/db-pool';
 import { getAppEnvironment } from '@packages/shared/env-config';
@@ -102,9 +103,13 @@ export async function GET(req: NextRequest) {
     const rawLast = cursorRes.rows[0]?.last_block;
     const lastIndexedBlock = rawLast !== null && rawLast !== undefined ? BigInt(rawLast) : null;
 
+    const rawStartBlock = (searchParams.get('startBlock') || process.env.LAUNCHPAD_DEPLOY_BLOCK || '').trim();
+    const startBlock = /^\d+$/.test(rawStartBlock) ? BigInt(rawStartBlock) : null;
+
     const window = computeIncrementalBlockWindow({
       lastIndexedBlock,
       latestBlock,
+      startBlock,
       maxBlockSpan: 2000n,
       finalityLag: 1n,
     });
@@ -130,6 +135,21 @@ export async function GET(req: NextRequest) {
       );
     }
 
+    // Best-effort resolve bound token() for single-token BondingCurveLaunchpadCore contracts
+    let boundTokenAddress: string | null = null;
+    try {
+      const resolved = await (client.readContract as any)({
+        address: launchpadContract as `0x${string}`,
+        abi: parseAbi(['function token() view returns (address)']),
+        functionName: 'token',
+      });
+      if (typeof resolved === 'string' && /^0x[a-fA-F0-9]{40}$/.test(resolved) && resolved !== '0x0000000000000000000000000000000000000000') {
+        boundTokenAddress = resolved;
+      }
+    } catch {
+      // Legacy multi-token contract does not expose token() — safe no-op
+    }
+
     const rawLogs = await client.getLogs({
       address: launchpadContract as `0x${string}`,
       fromBlock: window.fromBlock,
@@ -139,14 +159,17 @@ export async function GET(req: NextRequest) {
     const decodedEvents: MirroredLaunchpadEvent[] = [];
     for (const log of rawLogs) {
       const rawTopics = Array.isArray((log as any).topics) ? ((log as any).topics as readonly `0x${string}`[]) : [];
-      const parsed = decodeLaunchpadEventLog({
-        address: log.address,
-        data: log.data,
-        topics: rawTopics,
-        blockNumber: log.blockNumber,
-        transactionHash: log.transactionHash,
-        logIndex: log.logIndex,
-      });
+      const parsed = decodeLaunchpadEventLog(
+        {
+          address: log.address,
+          data: log.data,
+          topics: rawTopics,
+          blockNumber: log.blockNumber,
+          transactionHash: log.transactionHash,
+          logIndex: log.logIndex,
+        },
+        boundTokenAddress
+      );
       if (parsed) decodedEvents.push(parsed);
     }
 

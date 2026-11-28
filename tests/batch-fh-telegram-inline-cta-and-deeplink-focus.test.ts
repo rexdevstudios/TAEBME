@@ -118,6 +118,6 @@ describe('Phase FH: Telegram Inline CTAs, Deep-Link Smooth Focus & Copilot Datas
     expect(agentPageSrc).toContain('onFocusPreset={(pid) => setHighlightedPresetId(pid)}');
     expect(mktPanelSrc).toContain('scrollIntoView');
     expect(mktPanelSrc).toContain('SELECTED PRESET');
-    expect(ciSrc).toMatch(/Testnet E2E \(5[2-9]\)/);
+    expect(ciSrc).toMatch(/Testnet E2E \((5[2-9]|[6-9][0-9])\)/);
   });
 });

@@ -426,6 +426,7 @@ export default function TradingPage() {
     estimatedGas?: string;
     revertReason?: string;
   } | null>(null);
+  const [confirmLikelyRevertOverride, setConfirmLikelyRevertOverride] = useState(false);
   const [dexSwapPayload, setDexSwapPayload] = useState<{
     available: boolean;
     chainId: number;
@@ -684,9 +685,11 @@ export default function TradingPage() {
         if (executionMode === 'DEX_NON_CUSTODIAL' && json.data?.zeroXSwap) {
           setDexSwapPayload(json.data.zeroXSwap);
           setDexPreflight(json.data.preflightSimulation || null);
+          setConfirmLikelyRevertOverride(false);
         } else {
           setDexSwapPayload(null);
           setDexPreflight(null);
+          setConfirmLikelyRevertOverride(false);
         }
         const execStatus = json.data?.status || 'APPROVED';
         const intentId = json.data?.tradeIntentId || '';
@@ -1685,16 +1688,45 @@ export default function TradingPage() {
                     </button>
                   </div>
                 )}
+                {dexPreflight?.status === 'LIKELY_REVERT' && (
+                  <label
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      fontSize: '10px',
+                      color: 'var(--color-badge-warning-text)',
+                      cursor: 'pointer',
+                      padding: '4px 6px',
+                      borderRadius: '6px',
+                      border: '1px solid var(--color-badge-warning-border)',
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={confirmLikelyRevertOverride}
+                      onChange={(e) => setConfirmLikelyRevertOverride(e.target.checked)}
+                    />
+                    <span>I understand this swap is predicted to revert on-chain and still want to sign.</span>
+                  </label>
+                )}
                 {dexSwapPayload?.available && dexSwapPayload.transaction && (
                   <button
                     type="button"
                     onClick={handleSignZeroXSwap}
-                    disabled={dexSigning || dexApprovingErc20 || Boolean(dexTokenSafety?.hardBlocked)}
+                    disabled={
+                      dexSigning ||
+                      dexApprovingErc20 ||
+                      Boolean(dexTokenSafety?.hardBlocked) ||
+                      (dexPreflight?.status === 'LIKELY_REVERT' && !confirmLikelyRevertOverride)
+                    }
                     className="btn-primary"
                     style={{ width: '100%', justifyContent: 'center', fontSize: '12px', padding: '8px 12px' }}
                   >
                     {dexTokenSafety?.hardBlocked
                       ? 'Swap Diblokir (Honeypot / Tax >20%)'
+                      : dexPreflight?.status === 'LIKELY_REVERT' && !confirmLikelyRevertOverride
+                      ? 'Confirm Pre-Flight Warning Above to Unlock Sign'
                       : dexSigning
                       ? 'Menunggu MetaMask...'
                       : 'Sign & Swap via MetaMask (0x v2)'}
