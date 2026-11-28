@@ -14,6 +14,7 @@ export interface CronWorkerEnv {
   CRON_SECRET_TESTNET?: string;
   CRON_SECRET_PROD?: string;
   ENABLE_EXECUTION_PULSE?: string;
+  ENABLE_CHAIN_EVENTS_PULSE?: string;
 }
 
 export interface CronPulseResult {
@@ -61,6 +62,9 @@ export async function runScheduledPulses(
   const paths = ['/api/cron/agent-scout-sync', '/api/cron/autopilot-tick'];
   if (String(env.ENABLE_EXECUTION_PULSE || '').trim() === '1') {
     paths.push('/api/cron/execute-pending-intents');
+  }
+  if (String(env.ENABLE_CHAIN_EVENTS_PULSE || '').trim() === '1') {
+    paths.push('/api/cron/chain-events-sync');
   }
 
   if (env.TESTNET_ORIGIN && env.CRON_SECRET_TESTNET && env.CRON_SECRET_TESTNET.trim().length >= 16) {

@@ -24,7 +24,11 @@ import {
   verifyByokLlmKeyLive,
 } from '../packages/intelligence/llm-advisory-client';
 import { buildAgentActionCards } from '../packages/agent/skill-registry';
-import { validateSessionAllowanceSpec } from '../packages/agent/session-allowance';
+import {
+  buildSessionAllowanceTypedData,
+  validateSessionAllowanceSpec,
+  verifySessionAllowanceSignature,
+} from '../packages/agent/session-allowance';
 import {
   evaluateAutoPilotEntrySignal,
   evaluateAutoPilotPositionExit,
@@ -1539,6 +1543,35 @@ async function runSimulationSuite() {
       fnWindow?.toBlock === 3000n &&
       fnCaughtUp === null,
     'Incremental chain-event mirror generates deterministic idempotent UUIDs and respects finality lag & maxBlockSpan'
+  );
+
+  // -------------------------------------------------------------------------
+  // SCENARIO 57: EIP-712 Cryptographic Binding for ERC-7715 Session Allowance (Phase FO)
+  // -------------------------------------------------------------------------
+  console.log('\n--- [SCENARIO 57: EIP-712 Cryptographic Binding for ERC-7715 Session Allowance] ---');
+  const { Wallet: EthersWallet } = await import('ethers');
+  const foOwner = EthersWallet.createRandom();
+  const foSpec = validateSessionAllowanceSpec(
+    {
+      delegateAddress: '0x4444444444444444444444444444444444444444',
+      chainId: 8453,
+      dailySpendCapUsd: 250,
+      expiresAtIso: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+      allowedContracts: ['0x0000000000001fF3684f28c67538d4D072C22734'],
+      allowedActions: ['SWAP_DEX'],
+    },
+    'TRADER'
+  );
+  const foTyped = buildSessionAllowanceTypedData({ ownerAddress: foOwner.address, spec: foSpec });
+  const foSig = await foOwner.signTypedData(foTyped.domain, foTyped.types, foTyped.message);
+  const foCheck = verifySessionAllowanceSignature({
+    ownerAddress: foOwner.address,
+    typedData: foTyped,
+    signature: foSig,
+  });
+  assert(
+    foCheck.valid === true && foCheck.recoveredAddress?.toLowerCase() === foOwner.address.toLowerCase(),
+    'EIP-712 SessionAllowance typed data cryptographically binds owner wallet signature without custody'
   );
 
   console.log('\n================================================================');

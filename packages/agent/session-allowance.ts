@@ -97,3 +97,119 @@ export function validateSessionAllowanceSpec(
     allowedActions,
   };
 }
+
+// ============================================================================
+// PHASE FO: EIP-712 CRYPTOGRAPHIC BINDING FOR ERC-7715 SESSION ALLOWANCE
+// ============================================================================
+
+export const SESSION_ALLOWANCE_EIP712_TYPES: Record<string, Array<{ name: string; type: string }>> = {
+  SessionAllowance: [
+    { name: 'owner', type: 'address' },
+    { name: 'delegate', type: 'address' },
+    { name: 'dailySpendCapUsdCents', type: 'uint256' },
+    { name: 'expiresAtUnix', type: 'uint256' },
+    { name: 'allowedContractsHash', type: 'bytes32' },
+    { name: 'allowedActionsHash', type: 'bytes32' },
+    { name: 'nonce', type: 'bytes32' },
+  ],
+};
+
+export interface SessionAllowanceEip712TypedData {
+  domain: {
+    name: 'POOLNET Protocol';
+    version: '1';
+    chainId: number;
+  };
+  types: Record<string, Array<{ name: string; type: string }>>;
+  primaryType: 'SessionAllowance';
+  message: {
+    owner: string;
+    delegate: string;
+    dailySpendCapUsdCents: string;
+    expiresAtUnix: string;
+    allowedContractsHash: string;
+    allowedActionsHash: string;
+    nonce: string;
+  };
+  digest: string;
+}
+
+export function buildSessionAllowanceTypedData(params: {
+  ownerAddress: string;
+  spec: ValidatedSessionAllowance;
+  nonce?: string;
+}): SessionAllowanceEip712TypedData {
+  const owner = ethers.getAddress(params.ownerAddress.trim());
+  const delegate = ethers.getAddress(params.spec.delegateAddress.trim());
+  const dailySpendCapUsdCents = String(Math.max(1, Math.round(params.spec.effectiveDailySpendCapUsd * 100)));
+  const expiresAtUnix = String(Math.floor(Date.parse(params.spec.expiresAtIso) / 1000));
+  const allowedContractsHash = ethers.keccak256(
+    ethers.toUtf8Bytes([...params.spec.allowedContracts].map((c) => c.toLowerCase()).sort().join(','))
+  );
+  const allowedActionsHash = ethers.keccak256(
+    ethers.toUtf8Bytes([...params.spec.allowedActions].sort().join(','))
+  );
+  const nonce =
+    typeof params.nonce === 'string' && /^0x[a-fA-F0-9]{64}$/.test(params.nonce.trim())
+      ? params.nonce.trim()
+      : ethers.keccak256(
+          ethers.toUtf8Bytes(`${owner.toLowerCase()}:${delegate.toLowerCase()}:${expiresAtUnix}:${params.spec.chainId}`)
+        );
+
+  const domain = {
+    name: 'POOLNET Protocol' as const,
+    version: '1' as const,
+    chainId: params.spec.chainId,
+  };
+  const message = {
+    owner,
+    delegate,
+    dailySpendCapUsdCents,
+    expiresAtUnix,
+    allowedContractsHash,
+    allowedActionsHash,
+    nonce,
+  };
+  const digest = ethers.TypedDataEncoder.hash(domain, SESSION_ALLOWANCE_EIP712_TYPES, message);
+
+  return {
+    domain,
+    types: SESSION_ALLOWANCE_EIP712_TYPES,
+    primaryType: 'SessionAllowance',
+    message,
+    digest,
+  };
+}
+
+export function verifySessionAllowanceSignature(params: {
+  ownerAddress: string;
+  typedData: SessionAllowanceEip712TypedData;
+  signature: string;
+}): { valid: boolean; recoveredAddress?: string; reason?: string } {
+  const sig = String(params.signature || '').trim();
+  if (!/^0x[a-fA-F0-9]{130}$/.test(sig)) {
+    return { valid: false, reason: 'MALFORMED_EIP712_SIGNATURE: Expected 65-byte 0x hex signature.' };
+  }
+  try {
+    const recovered = ethers.verifyTypedData(
+      params.typedData.domain,
+      params.typedData.types,
+      params.typedData.message,
+      sig
+    );
+    const matches = recovered.toLowerCase() === params.ownerAddress.trim().toLowerCase();
+    if (!matches) {
+      return {
+        valid: false,
+        recoveredAddress: recovered,
+        reason: `SIGNER_MISMATCH: Recovered ${recovered} does not match authenticated owner ${params.ownerAddress}.`,
+      };
+    }
+    return { valid: true, recoveredAddress: recovered };
+  } catch (err: unknown) {
+    return {
+      valid: false,
+      reason: err instanceof Error ? err.message : 'EIP712_VERIFICATION_FAILED',
+    };
+  }
+}

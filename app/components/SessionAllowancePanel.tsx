@@ -17,6 +17,12 @@ export function SessionAllowancePanel({ isConnected }: SessionAllowancePanelProp
   const [allowSwap, setAllowSwap] = useState(true);
   const [allowMint, setAllowMint] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [signingEip712, setSigningEip712] = useState(false);
+  const [preparedData, setPreparedData] = useState<{
+    requestBody: Record<string, unknown>;
+    eip712TypedData: any;
+    signatureVerified?: boolean;
+  } | null>(null);
   const [resultMsg, setResultMsg] = useState<string | null>(null);
 
   const handleValidateAllowance = async (e: React.FormEvent) => {
@@ -39,18 +45,19 @@ export function SessionAllowancePanel({ isConnected }: SessionAllowancePanelProp
       const expiresAtIso = new Date(
         Date.now() + Math.max(1, Math.min(30, expiryDays)) * 24 * 60 * 60 * 1000
       ).toISOString();
+      const requestBody = {
+        ...(delegateAddress.trim() ? { delegateAddress: delegateAddress.trim() } : {}),
+        chainId: selectedChainId,
+        dailySpendCapUsd: dailyCapUsd,
+        expiresAtIso,
+        allowedContracts: ['0x0000000000001fF3684f28c67538d4D072C22734'],
+        allowedActions: actions,
+      };
       const res = await fetch('/api/agent/session-allowance', {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ...(delegateAddress.trim() ? { delegateAddress: delegateAddress.trim() } : {}),
-          chainId: selectedChainId,
-          dailySpendCapUsd: dailyCapUsd,
-          expiresAtIso,
-          allowedContracts: ['0x0000000000001fF3684f28c67538d4D072C22734'],
-          allowedActions: actions,
-        }),
+        body: JSON.stringify(requestBody),
       });
       const json = await res.json();
       if (!res.ok || !json?.success) {
@@ -58,6 +65,13 @@ export function SessionAllowancePanel({ isConnected }: SessionAllowancePanelProp
         return;
       }
       const d = json.data;
+      if (d?.eip712TypedData) {
+        setPreparedData({
+          requestBody,
+          eip712TypedData: d.eip712TypedData,
+          signatureVerified: Boolean(d.signatureVerified),
+        });
+      }
       setResultMsg(
         `OK: Spec ${d.standard} tervalidasi (Tier ${d.planId} · Cap $${d.effectiveDailySpendCapUsd}/hari · Berlaku s/d ${new Date(d.expiresAtIso).toLocaleDateString()} · 0% Custody).`
       );
@@ -65,6 +79,64 @@ export function SessionAllowancePanel({ isConnected }: SessionAllowancePanelProp
       setResultMsg(`Notice: ${err?.message || 'Network error'}`);
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleSignEip712 = async () => {
+    if (!preparedData?.eip712TypedData || typeof window === 'undefined' || !(window as any).ethereum) {
+      setResultMsg('Notice: MetaMask tidak terdeteksi untuk tanda tangan EIP-712.');
+      return;
+    }
+    setSigningEip712(true);
+    try {
+      const eth = (window as any).ethereum;
+      const accounts: string[] = await eth.request({ method: 'eth_requestAccounts' });
+      const activeAccount = accounts?.[0];
+      if (!activeAccount) {
+        setResultMsg('Notice: Tidak ada akun MetaMask aktif.');
+        return;
+      }
+      const td = preparedData.eip712TypedData;
+      const payload = JSON.stringify({
+        types: {
+          EIP712Domain: [
+            { name: 'name', type: 'string' },
+            { name: 'version', type: 'string' },
+            { name: 'chainId', type: 'uint256' },
+          ],
+          ...td.types,
+        },
+        primaryType: td.primaryType,
+        domain: td.domain,
+        message: td.message,
+      });
+      const signature: string = await eth.request({
+        method: 'eth_signTypedData_v4',
+        params: [activeAccount, payload],
+      });
+      const verifyRes = await fetch('/api/agent/session-allowance', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...preparedData.requestBody,
+          nonce: td.message.nonce,
+          signature,
+        }),
+      });
+      const verifyJson = await verifyRes.json().catch(() => ({}));
+      if (!verifyRes.ok || !verifyJson?.success) {
+        setResultMsg(`Notice: ${verifyJson?.error || `HTTP ${verifyRes.status}`}`);
+        return;
+      }
+      setPreparedData((prev) => (prev ? { ...prev, signatureVerified: true } : prev));
+      setResultMsg(
+        `OK: EIP-712 Delegation terverifikasi kriptografis (Signer ${String(verifyJson.data?.recoveredSigner || activeAccount).slice(0, 10)}... · Digest ${String(td.digest || '').slice(0, 14)}...).`
+      );
+    } catch (err: any) {
+      setResultMsg(`Notice: ${err?.message || 'EIP-712 signing cancelled'}`);
+    } finally {
+      setSigningEip712(false);
     }
   };
 
@@ -199,6 +271,23 @@ export function SessionAllowancePanel({ isConnected }: SessionAllowancePanelProp
             </button>
           </div>
         </form>
+      )}
+
+      {preparedData && !preparedData.signatureVerified && (
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+          <span className="text-muted" style={{ fontSize: '10px', fontFamily: 'var(--font-mono)' }}>
+            EIP-712 Digest: {String(preparedData.eip712TypedData?.digest || '').slice(0, 18)}...
+          </span>
+          <button
+            type="button"
+            disabled={signingEip712}
+            onClick={() => void handleSignEip712()}
+            className="btn-secondary"
+            style={{ padding: '5px 12px', fontSize: '11px' }}
+          >
+            {signingEip712 ? 'Signing EIP-712...' : 'Sign EIP-712 Delegation via MetaMask'}
+          </button>
+        </div>
       )}
 
       {resultMsg && (

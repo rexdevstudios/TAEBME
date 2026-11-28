@@ -10,7 +10,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireCapability } from '@packages/auth/session';
 import { defaultBillingDbAdapter } from '@packages/shared/db-pool';
-import { validateSessionAllowanceSpec } from '@packages/agent/session-allowance';
+import {
+  buildSessionAllowanceTypedData,
+  validateSessionAllowanceSpec,
+  verifySessionAllowanceSignature,
+} from '@packages/agent/session-allowance';
 
 export const dynamic = 'force-dynamic';
 
@@ -64,19 +68,54 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const eip712TypedData = buildSessionAllowanceTypedData({
+      ownerAddress: auth.walletAddress,
+      spec: validated,
+      nonce: typeof body?.nonce === 'string' ? body.nonce : undefined,
+    });
+
+    const rawSignature = typeof body?.signature === 'string' ? body.signature.trim() : '';
+    let signatureVerified = false;
+    let recoveredSigner: string | undefined;
+
+    if (rawSignature) {
+      const sigCheck = verifySessionAllowanceSignature({
+        ownerAddress: auth.walletAddress,
+        typedData: eip712TypedData,
+        signature: rawSignature,
+      });
+      if (!sigCheck.valid) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: `INVALID_EIP712_SIGNATURE: ${sigCheck.reason || 'Signature verification failed'}`,
+            timestamp: new Date().toISOString(),
+          },
+          { status: 401 }
+        );
+      }
+      signatureVerified = true;
+      recoveredSigner = sigCheck.recoveredAddress;
+    }
+
     await defaultBillingDbAdapter
       .createAuditLog(
         auth.walletAddress,
-        'SESSION_ALLOWANCE_PREPARED',
+        signatureVerified ? 'SESSION_ALLOWANCE_EIP712_SIGNED' : 'SESSION_ALLOWANCE_PREPARED',
         validated.delegateAddress,
-        `ERC-7715 spec validated (cap=$${validated.effectiveDailySpendCapUsd}/day, chain=${validated.chainId}, actions=${validated.allowedActions.join(',')})`
+        `ERC-7715 spec ${signatureVerified ? 'EIP-712 cryptographically signed' : 'validated'} (cap=$${validated.effectiveDailySpendCapUsd}/day, chain=${validated.chainId}, actions=${validated.allowedActions.join(',')}, digest=${eip712TypedData.digest.slice(0, 14)})`
       )
       .catch(() => {});
 
     return NextResponse.json(
       {
         success: true,
-        data: validated,
+        data: {
+          ...validated,
+          eip712TypedData,
+          signatureVerified,
+          ...(recoveredSigner ? { recoveredSigner } : {}),
+        },
         timestamp: new Date().toISOString(),
       },
       { status: 200 }
