@@ -1574,6 +1574,34 @@ async function runSimulationSuite() {
     'EIP-712 SessionAllowance typed data cryptographically binds owner wallet signature without custody'
   );
 
+  // -------------------------------------------------------------------------
+  // SCENARIO 58: Pre-TVL Foundry Invariant Suite & Multisig Readiness Contract (Phase FP)
+  // -------------------------------------------------------------------------
+  console.log('\n--- [SCENARIO 58: Pre-TVL Foundry Invariant Suite & Multisig Readiness Contract] ---');
+  const fsSync = await import('fs');
+  const pathSync = await import('path');
+  const fpRoot = process.cwd();
+  const fpHasFoundryToml = fsSync.existsSync(pathSync.join(fpRoot, 'foundry.toml'));
+  const fpCoreTestSrc = fsSync.readFileSync(
+    pathSync.join(fpRoot, 'contracts/test/BondingCurveLaunchpadCore.t.sol'),
+    'utf-8'
+  );
+  const fpForgedWallet = EthersWallet.createRandom();
+  const fpForgedSig = await fpForgedWallet.signTypedData(foTyped.domain, foTyped.types, foTyped.message);
+  const fpForgedCheck = verifySessionAllowanceSignature({
+    ownerAddress: foOwner.address,
+    typedData: foTyped,
+    signature: fpForgedSig,
+  });
+  assert(
+    fpHasFoundryToml &&
+      fpCoreTestSrc.includes('invariant_EthBalanceAlwaysCoversRefundLiability') &&
+      fpCoreTestSrc.includes('SafeMultisigTreasuryMock') &&
+      fpForgedCheck.valid === false &&
+      Boolean(fpForgedCheck.reason?.includes('SIGNER_MISMATCH')),
+    'Foundry invariant/multisig test suite is wired and forged EIP-712 signer is rejected fail-closed'
+  );
+
   console.log('\n================================================================');
   console.log(`  🎉 SIMULATION SUITE COMPLETED: ${passed} PASSED, ${failed} FAILED`);
   console.log('================================================================\n');

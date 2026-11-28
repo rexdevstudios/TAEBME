@@ -469,6 +469,72 @@ async function runFullTestnetUsecase() {
       { method: 'DELETE', headers: authHeaders() }
     );
 
+    // Phase FP: Live EIP-712 Session Allowance round-trip (unsigned -> signed 200 -> forged 401 fail-closed)
+    const saPrepRes = await fetch(`${BASE_URL}/api/agent/session-allowance`, {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify({
+        delegateAddress: subWallet.address,
+        chainId: 8453,
+        dailySpendCapUsd: 250,
+        allowedContracts: ['0x0000000000001fF3684f28c67538d4D072C22734'],
+        allowedActions: ['SWAP_DEX'],
+      }),
+    });
+    const saPrepJson: any = await saPrepRes.json().catch(() => ({}));
+    const typedData = saPrepJson?.data?.eip712TypedData;
+    const validSaSig =
+      typedData?.domain && typedData?.types && typedData?.message
+        ? await burner.signTypedData(typedData.domain, typedData.types, typedData.message)
+        : '';
+    const saSignedRes = await fetch(`${BASE_URL}/api/agent/session-allowance`, {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify({
+        delegateAddress: subWallet.address,
+        chainId: 8453,
+        dailySpendCapUsd: 250,
+        expiresAtIso: saPrepJson?.data?.expiresAtIso,
+        allowedContracts: ['0x0000000000001fF3684f28c67538d4D072C22734'],
+        allowedActions: ['SWAP_DEX'],
+        nonce: typedData?.message?.nonce,
+        signature: validSaSig,
+      }),
+    });
+    const saSignedJson: any = await saSignedRes.json().catch(() => ({}));
+    assert(
+      saPrepRes.status === 200 &&
+        Boolean(typedData?.digest) &&
+        saSignedRes.status === 200 &&
+        saSignedJson?.data?.signatureVerified === true &&
+        String(saSignedJson?.data?.recoveredSigner || '').toLowerCase() === walletAddress.toLowerCase(),
+      `POST /api/agent/session-allowance verified EIP-712 signature round-trip (HTTP ${saSignedRes.status}, verified=true)`
+    );
+
+    const forgedSaSig =
+      typedData?.domain && typedData?.types && typedData?.message
+        ? await subWallet.signTypedData(typedData.domain, typedData.types, typedData.message)
+        : `0x${'ab'.repeat(65)}`;
+    const saForgedRes = await fetch(`${BASE_URL}/api/agent/session-allowance`, {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify({
+        delegateAddress: subWallet.address,
+        chainId: 8453,
+        dailySpendCapUsd: 250,
+        expiresAtIso: saPrepJson?.data?.expiresAtIso,
+        allowedContracts: ['0x0000000000001fF3684f28c67538d4D072C22734'],
+        allowedActions: ['SWAP_DEX'],
+        nonce: typedData?.message?.nonce,
+        signature: forgedSaSig,
+      }),
+    });
+    const saForgedJson: any = await saForgedRes.json().catch(() => ({}));
+    assert(
+      saForgedRes.status === 401 && String(saForgedJson?.error || '').includes('INVALID_EIP712_SIGNATURE'),
+      `POST /api/agent/session-allowance strictly rejected forged EIP-712 signature (HTTP ${saForgedRes.status})`
+    );
+
     // =========================================================================
     // STAGE 7: KOL Hub, Active Bounties & Public Transparency
     // =========================================================================

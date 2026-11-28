@@ -24,9 +24,10 @@ vault.db
 vault.db*
 .eliza/
 
-# Next.js Build Output
+# Next.js Build Output & Foundry Cache
 .next/
 out/
+cache/
 build/
 dist/
 
