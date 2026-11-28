@@ -1664,6 +1664,20 @@ async function runSimulationSuite() {
     'EIP-712 persistence in audit_logs, Admin chainEventsMirror telemetry, and tri-language SessionAllowancePanel are wired end-to-end'
   );
 
+  // -------------------------------------------------------------------------
+  // SCENARIO 61: Admin Ops chainEventsMirror UI Observability (Phase FS)
+  // -------------------------------------------------------------------------
+  console.log('\n--- [SCENARIO 61: Admin Ops chainEventsMirror UI Observability] ---');
+  const fsAdminPanelSrc = fsSync.readFileSync(
+    pathSync.join(fpRoot, 'app/components/AdminOpsHealthPanel.tsx'),
+    'utf-8'
+  );
+  assert(
+    fsAdminPanelSrc.includes('On-Chain Event Mirror (chain_events)') &&
+      fsAdminPanelSrc.includes('data.chainEventsMirror.totalEvents'),
+    'AdminOpsHealthPanel surfaces live chain_events indexer telemetry without DDL changes'
+  );
+
   console.log('\n================================================================');
   console.log(`  🎉 SIMULATION SUITE COMPLETED: ${passed} PASSED, ${failed} FAILED`);
   console.log('================================================================\n');

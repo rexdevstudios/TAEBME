@@ -35,6 +35,17 @@ interface OpsSummaryData {
     lastExecutedAt: string | null;
     lastPulseAt?: string | null;
   };
+  chainEventsMirror?: {
+    launchpadContractConfigured: boolean;
+    launchpadContractAddress: string | null;
+    totalEvents: number;
+    networks: Array<{
+      networkId: string;
+      eventCount: number;
+      lastIndexedBlock: string | null;
+      lastIndexedAt: string | null;
+    }>;
+  };
   preflight?: {
     overallStatus: 'READY' | 'DEGRADED' | 'HALTED';
     passedCount: number;
@@ -474,7 +485,7 @@ export function AdminOpsHealthPanel() {
         </div>
       </div>
 
-      {(data?.aiEngine || data?.executionPlane || data?.preflight) && (
+      {(data?.aiEngine || data?.executionPlane || data?.chainEventsMirror || data?.preflight) && (
         <div
           style={{
             marginTop: '12px',
@@ -515,6 +526,40 @@ export function AdminOpsHealthPanel() {
                 {typeof data.executionPlane.staleUnexecutableCount === 'number' &&
                   data.executionPlane.staleUnexecutableCount > 0 &&
                   ` · Stale/Non-CEX: ${data.executionPlane.staleUnexecutableCount}`}
+              </div>
+            </div>
+          )}
+
+          {data?.chainEventsMirror && (
+            <div
+              className="bg-panel"
+              style={{ border: '1px solid var(--color-border)', padding: '12px', borderRadius: '6px' }}
+            >
+              <div style={{ fontSize: '11px', fontWeight: 800, color: 'var(--color-accent-info)' }}>
+                On-Chain Event Mirror (chain_events)
+              </div>
+              <div
+                style={{
+                  fontSize: '14px',
+                  fontWeight: 900,
+                  margin: '5px 0',
+                  fontFamily: 'var(--font-mono)',
+                  color: data.chainEventsMirror.launchpadContractConfigured
+                    ? 'var(--color-text-positive)'
+                    : 'var(--color-accent-amber)',
+                }}
+              >
+                {data.chainEventsMirror.launchpadContractConfigured ? 'ACTIVE' : 'STANDBY'} ·{' '}
+                {data.chainEventsMirror.totalEvents} EVENTS
+              </div>
+              <div className="text-muted" style={{ fontSize: '10px', fontFamily: 'var(--font-mono)' }}>
+                {data.chainEventsMirror.launchpadContractAddress
+                  ? `Contract: ${data.chainEventsMirror.launchpadContractAddress.slice(0, 10)}...`
+                  : 'Awaiting Base Mainnet Launchpad Contract'}
+                {data.chainEventsMirror.networks.length > 0 &&
+                  ` · ${data.chainEventsMirror.networks
+                    .map((n) => `${n.networkId}:#${n.lastIndexedBlock ?? '0'}`)
+                    .join(' · ')}`}
               </div>
             </div>
           )}
