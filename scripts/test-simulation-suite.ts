@@ -1602,6 +1602,43 @@ async function runSimulationSuite() {
     'Foundry invariant/multisig test suite is wired and forged EIP-712 signer is rejected fail-closed'
   );
 
+  // -------------------------------------------------------------------------
+  // SCENARIO 59: Base Mainnet Safe 2-of-3 Multisig Preflight Gate (Phase FQ)
+  // -------------------------------------------------------------------------
+  console.log('\n--- [SCENARIO 59: Base Mainnet Safe 2-of-3 Multisig Preflight Gate] ---');
+  const { verifySafeMultisigTarget, buildBaseMainnetDeploymentPlan } = await import(
+    '../packages/launchpad/mainnet-preflight'
+  );
+  const fqSafeAddr = '0x5aFe000000000000000000000000000000000203';
+  const fqEoaBlock = await verifySafeMultisigTarget({
+    address: fqSafeAddr,
+    customGetCode: async () => '0x',
+    customReadSafe: async () => null,
+  });
+  const fqSafePass = await verifySafeMultisigTarget({
+    address: fqSafeAddr,
+    customGetCode: async () => '0x60806040',
+    customReadSafe: async () => ({
+      threshold: 2n,
+      owners: [
+        '0x1111111111111111111111111111111111111111',
+        '0x2222222222222222222222222222222222222222',
+        '0x3333333333333333333333333333333333333333',
+      ],
+    }),
+  });
+  const fqPlan = buildBaseMainnetDeploymentPlan({
+    treasuryMultisig: fqSafeAddr,
+    adminSigner: '0x1111111111111111111111111111111111111111',
+  });
+  assert(
+    fqEoaBlock.status === 'REJECTED_EOA' &&
+      fqSafePass.validForMainnetTvl === true &&
+      fqSafePass.status === 'SAFE_MULTISIG_VERIFIED' &&
+      fqPlan.steps.length === 5,
+    'Base Mainnet preflight blocks EOAs, verifies 2-of-3 Gnosis Safe, and builds 5-step BaseScan-verified deployment plan'
+  );
+
   console.log('\n================================================================');
   console.log(`  🎉 SIMULATION SUITE COMPLETED: ${passed} PASSED, ${failed} FAILED`);
   console.log('================================================================\n');

@@ -1,0 +1,44 @@
+name: Smart Contracts Foundry Invariant & Security CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'contracts/**'
+      - 'foundry.toml'
+      - '.github/workflows/contracts-foundry-ci.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'contracts/**'
+      - 'foundry.toml'
+      - '.github/workflows/contracts-foundry-ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  foundry-invariants:
+    name: Foundry Fuzz, Multisig & Stateful Invariant Suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install OpenZeppelin & JS dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Install Foundry toolchain
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: nightly
+
+      - name: Run Foundry unit, fuzz, multisig & invariant tests (verify:contracts)
+        run: bun run verify:contracts

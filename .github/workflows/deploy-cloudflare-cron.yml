@@ -29,7 +29,7 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Run Cloudflare Worker Cron Unit Gate
-        run: bun test tests/batch-bo-cron-autopilot-tick-and-cf-worker.test.ts tests/batch-ej-zero-vps-cloudflare-serverless-execution.test.ts
+        run: bun test tests/batch-bo-cron-autopilot-tick-and-cf-worker.test.ts tests/batch-ej-zero-vps-cloudflare-serverless-execution.test.ts tests/batch-fo-eip712-session-allowance-and-cf-chain-pulse.test.ts
 
       - name: Check Cloudflare Deployment Secrets
         id: cf_check
