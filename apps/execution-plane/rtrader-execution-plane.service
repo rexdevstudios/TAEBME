@@ -1,0 +1,67 @@
+# ==============================================================================
+# /etc/systemd/system/rtrader-execution-plane.service
+# RTRADER PLATFORM — DEDICATED BINANCE EXECUTION PLANE SUPERVISOR UNIT
+# ==============================================================================
+# Invariants & Constraints:
+# 1. Single-Instance Guarantee: Exactly ONE execution plane runner per database cluster.
+#    Session advisory lock in PostgreSQL guarantees zero dual-dispatch or double-reconcile.
+# 2. Crash-Safe Restart: Restart=on-failure with RestartSec=5s ensures that normal clean
+#    shutdown (SIGTERM / SIGINT exit 0) does NOT enter restart loops, while crashes give
+#    sufficient time for TCP connection termination and automatic PostgreSQL advisory lock release.
+# 3. Non-Custodial & Secret Isolation: Zero credentials or private keys in this file.
+#    All secrets are mounted via secured external file (chmod 600, owner rtrader).
+# 4. Status: DECLARATIVE SPECIFICATION ONLY — DO NOT ENABLE OR START IN PRODUCTION
+#    UNTIL FULL OPERATIONAL RELEASE GATES ARE PASSED.
+# ==============================================================================
+
+[Unit]
+Description=RTrader Binance Execution Plane Runner (Order Dispatcher & Reconciliation)
+Documentation=https://github.com/rexdevstudios/RTrader
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=rtrader
+Group=rtrader
+WorkingDirectory=/opt/rtrader
+
+# Direct runtime invocation via Bun
+ExecStart=/usr/local/bin/bun run apps/execution-plane/main.ts --production
+
+# Single-instance supervisor policies:
+# - on-failure ensures deliberate shutdown (SIGTERM/SIGINT -> exit code 0) halts cleanly.
+# - 5-second backoff allows Neon/PostgreSQL server-side session cleanup on process crash.
+Restart=on-failure
+RestartSec=5s
+
+# Graceful drain and signal handling:
+# - KillMode=process signals the main coordinator process first.
+# - TimeoutStopSec=30s gives 15s runner grace period + 15s buffer for active DB commits.
+KillMode=process
+KillSignal=SIGTERM
+TimeoutStopSec=30s
+SendSIGKILL=yes
+
+# Environment and Secret Isolation:
+# Secrets MUST be loaded from external file with strict POSIX permissions (chmod 600).
+EnvironmentFile=-/etc/rtrader/execution-plane.env
+Environment=NODE_ENV=production
+
+# Process Resource Limits
+LimitNOFILE=65536
+LimitNPROC=4096
+
+# Logging & Observability
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=rtrader-exec-plane
+
+# Linux Security Hardening Sandbox
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
