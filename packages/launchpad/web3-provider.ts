@@ -208,6 +208,37 @@ function isUnrecognizedChainError(err: any): boolean {
  * Sends EIP-3326 wallet_switchEthereumChain directly to MetaMask/EIP-1193 provider,
  * falling back to EIP-3085 wallet_addEthereumChain on error 4902, then verifies eth_chainId.
  */
+/**
+ * Resolves the default Base Launchpad chain hex & testnet flag safely in browser runtime.
+ * Priority:
+ * 1. Explicit testnet host (`testnet.pndigi.site`) OR explicit `NEXT_PUBLIC_DEFAULT_CHAIN_ID=84532` -> Base Sepolia (`0x14a34`)
+ * 2. Explicit `NEXT_PUBLIC_DEFAULT_CHAIN_ID=8453` -> Base Mainnet (`0x2105`)
+ * 3. Fallback to `getEnvironmentConfig()` (catching server-only env errors in browser)
+ */
+export function resolveDefaultBaseLaunchpadChain(
+  hostname?: string,
+  defaultChainId: string | undefined = process.env.NEXT_PUBLIC_DEFAULT_CHAIN_ID
+): { fallbackHex: string; isTestnetHost: boolean } {
+  const cleanHost = (hostname || '').trim().toLowerCase();
+  const cleanChainId = (defaultChainId || '').trim();
+
+  if (cleanHost === 'testnet.pndigi.site' || cleanChainId === '84532') {
+    return { fallbackHex: '0x14a34', isTestnetHost: true };
+  }
+  if (cleanChainId === '8453') {
+    return { fallbackHex: '0x2105', isTestnetHost: false };
+  }
+  try {
+    const envConfig = getEnvironmentConfig();
+    return {
+      fallbackHex: envConfig.chainHex,
+      isTestnetHost: envConfig.env === 'testnet',
+    };
+  } catch {
+    return { fallbackHex: '0x2105', isTestnetHost: false };
+  }
+}
+
 export async function ensureBaseNetwork(
   targetHexChainId?: string
 ): Promise<{ success: boolean; chainId?: number; hexChainId?: string; error?: string }> {
@@ -217,20 +248,8 @@ export async function ensureBaseNetwork(
   }
 
   // Resolve default target chain safely in browser runtime without requiring server-only process.env.APP_ENV
-  let fallbackHex = '0x2105';
-  let isTestnetHost = false;
-  if (typeof window !== 'undefined' && window.location?.hostname === 'testnet.pndigi.site') {
-    fallbackHex = '0x14a34';
-    isTestnetHost = true;
-  } else {
-    try {
-      const envConfig = getEnvironmentConfig();
-      fallbackHex = envConfig.chainHex;
-      isTestnetHost = envConfig.env === 'testnet';
-    } catch {
-      fallbackHex = '0x2105';
-    }
-  }
+  const browserHost = typeof window !== 'undefined' ? window.location?.hostname : undefined;
+  const { fallbackHex, isTestnetHost } = resolveDefaultBaseLaunchpadChain(browserHost);
 
   const hexChain = (targetHexChainId || fallbackHex).toLowerCase();
 

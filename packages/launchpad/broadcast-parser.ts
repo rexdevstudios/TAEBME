@@ -121,3 +121,51 @@ export function parseFoundryBroadcastJson(
     },
   };
 }
+
+/**
+ * Resolves the trusted Launchpad contract address for a specific networkId from environment variables.
+ * - Prevents cross-chain misrouting: when running in Base Sepolia mode (`APP_ENV=testnet` or
+ *   `NEXT_PUBLIC_DEFAULT_CHAIN_ID=84532`), `LAUNCHPAD_CONTRACT_ADDRESS` binds to `base-sepolia`
+ *   and is NOT returned for `base-mainnet`.
+ */
+export function resolveTrustedLaunchpadContractForNetwork(
+  networkId: string,
+  env: Record<string, string | undefined> = process.env
+): string | null {
+  const isSepoliaMode =
+    (env.APP_ENV || '').trim().toLowerCase() === 'testnet' ||
+    (env.NEXT_PUBLIC_DEFAULT_CHAIN_ID || '').trim() === '84532';
+
+  const pickValidHex = (...candidates: Array<string | undefined>): string | null => {
+    for (const raw of candidates) {
+      const cleaned = (raw || '').trim();
+      if (/^0x[a-fA-F0-9]{40}$/.test(cleaned)) {
+        return cleaned;
+      }
+    }
+    return null;
+  };
+
+  if (networkId === 'base-mainnet') {
+    if (isSepoliaMode) return null;
+    return pickValidHex(env.LAUNCHPAD_CONTRACT_ADDRESS, env.NEXT_PUBLIC_LAUNCHPAD_CONTRACT_ADDRESS);
+  }
+  if (networkId === 'base-sepolia') {
+    const dedicated = pickValidHex(
+      env.LAUNCHPAD_CONTRACT_ADDRESS_BASE_SEPOLIA,
+      env.NEXT_PUBLIC_LAUNCHPAD_CONTRACT_ADDRESS_BASE_SEPOLIA
+    );
+    if (dedicated) return dedicated;
+    if (isSepoliaMode) {
+      return pickValidHex(env.LAUNCHPAD_CONTRACT_ADDRESS, env.NEXT_PUBLIC_LAUNCHPAD_CONTRACT_ADDRESS);
+    }
+    return null;
+  }
+  if (networkId === 'robinhood-mainnet') {
+    return pickValidHex(
+      env.LAUNCHPAD_CONTRACT_ADDRESS_ROBINHOOD,
+      env.NEXT_PUBLIC_LAUNCHPAD_CONTRACT_ADDRESS_ROBINHOOD
+    );
+  }
+  return null;
+}

@@ -5,25 +5,15 @@ import { requireCapability } from '@/packages/auth/session';
 import { BountyDbAdapter } from '@/packages/launchpad/bounty-escrow';
 import { BONDING_CURVE_LAUNCHPAD_ABI } from '@/packages/launchpad/contracts/BondingCurveLaunchpadAbi';
 import { resolveNetworkDefinition, isCompatibleChainAlias, ModularRpcManager } from '@/packages/network-registry/rpc-manager';
+import { resolveTrustedLaunchpadContractForNetwork } from '@/packages/launchpad/broadcast-parser';
 
 function isUuid(id: string): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id);
 }
 
 function getTrustedLaunchpadContractForNetwork(networkId: string): string | null {
-  if (networkId === 'base-mainnet') {
-    const addr = process.env.LAUNCHPAD_CONTRACT_ADDRESS || process.env.NEXT_PUBLIC_LAUNCHPAD_CONTRACT_ADDRESS;
-    return addr && ethers.isAddress(addr) ? ethers.getAddress(addr) : null;
-  }
-  if (networkId === 'base-sepolia') {
-    const addr = process.env.LAUNCHPAD_CONTRACT_ADDRESS_BASE_SEPOLIA || process.env.NEXT_PUBLIC_LAUNCHPAD_CONTRACT_ADDRESS_BASE_SEPOLIA;
-    return addr && ethers.isAddress(addr) ? ethers.getAddress(addr) : null;
-  }
-  if (networkId === 'robinhood-mainnet') {
-    const addr = process.env.LAUNCHPAD_CONTRACT_ADDRESS_ROBINHOOD || process.env.NEXT_PUBLIC_LAUNCHPAD_CONTRACT_ADDRESS_ROBINHOOD;
-    return addr && ethers.isAddress(addr) ? ethers.getAddress(addr) : null;
-  }
-  return null;
+  const addr = resolveTrustedLaunchpadContractForNetwork(networkId, process.env);
+  return addr && ethers.isAddress(addr) ? ethers.getAddress(addr) : null;
 }
 
 export interface SettleBountyClaimOptions {
