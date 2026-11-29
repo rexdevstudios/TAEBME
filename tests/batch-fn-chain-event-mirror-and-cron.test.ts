@@ -97,11 +97,13 @@ describe('Phase FN: Incremental On-Chain Event Mirror (eth_getLogs Cursor -> cha
     expect(queries.some((q) => q.includes('UPDATE token_launches') && q.includes('GREATEST'))).toBe(true);
   });
 
-  test('wires fail-closed /api/cron/chain-events-sync with isCronAuthorized & Phase FM Multi-RPC getEvmPublicClient', () => {
+  test('wires fail-closed /api/cron/chain-events-sync with isCronAuthorized, middleware registration & Phase FM Multi-RPC', () => {
     const cronSrc = fs.readFileSync(path.join(ROOT, 'app/api/cron/chain-events-sync/route.ts'), 'utf8');
+    const middlewareSrc = fs.readFileSync(path.join(ROOT, 'middleware.ts'), 'utf8');
     expect(cronSrc).toContain('isCronAuthorized(req)');
     expect(cronSrc).toContain('getEvmPublicClient');
     expect(cronSrc).toContain('computeIncrementalBlockWindow');
     expect(cronSrc).toContain('applyMirroredEventsToPostgres');
+    expect(middlewareSrc).toContain("'/api/cron/chain-events-sync'");
   });
 });
