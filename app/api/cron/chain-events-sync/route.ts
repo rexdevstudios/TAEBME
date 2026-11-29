@@ -18,6 +18,7 @@ import {
   applyMirroredEventsToPostgres,
   computeIncrementalBlockWindow,
   decodeLaunchpadEventLog,
+  upsertChainSyncCursorCheckpoint,
   type MirroredLaunchpadEvent,
 } from '@packages/launchpad/chain-event-mirror';
 
@@ -101,20 +102,20 @@ export async function GET(req: NextRequest) {
     ]);
 
     const rawLast = cursorRes.rows[0]?.last_block;
-    const lastIndexedBlock = rawLast !== null && rawLast !== undefined ? BigInt(rawLast) : null;
+    let cursorBlock = rawLast !== null && rawLast !== undefined ? BigInt(rawLast) : null;
 
     const rawStartBlock = (searchParams.get('startBlock') || process.env.LAUNCHPAD_DEPLOY_BLOCK || '').trim();
     const startBlock = /^\d+$/.test(rawStartBlock) ? BigInt(rawStartBlock) : null;
 
-    const window = computeIncrementalBlockWindow({
-      lastIndexedBlock,
+    const firstWindow = computeIncrementalBlockWindow({
+      lastIndexedBlock: cursorBlock,
       latestBlock,
       startBlock,
       maxBlockSpan: 2000n,
       finalityLag: 1n,
     });
 
-    if (!window) {
+    if (!firstWindow) {
       return NextResponse.json(
         {
           success: true,
@@ -123,10 +124,11 @@ export async function GET(req: NextRequest) {
             networkId,
             launchpadContract,
             latestBlock: latestBlock.toString(),
-            lastIndexedBlock: lastIndexedBlock?.toString() ?? null,
+            lastIndexedBlock: cursorBlock?.toString() ?? null,
             logsScanned: 0,
             eventsInserted: 0,
             launchesUpdated: 0,
+            chunksProcessed: 0,
             elapsedMs: Math.round(performance.now() - startMs),
           },
           timestamp: new Date().toISOString(),
@@ -150,30 +152,64 @@ export async function GET(req: NextRequest) {
       // Legacy multi-token contract does not expose token() — safe no-op
     }
 
-    const rawLogs = await client.getLogs({
-      address: launchpadContract as `0x${string}`,
-      fromBlock: window.fromBlock,
-      toBlock: window.toBlock,
-    });
+    const maxChunks = 3;
+    const timeBudgetMs = 8_000;
+    let chunksProcessed = 0;
+    let totalLogsScanned = 0;
+    let totalEventsDecoded = 0;
+    let totalEventsInserted = 0;
+    let totalLaunchesUpdated = 0;
+    let overallFromBlock: bigint = firstWindow.fromBlock;
+    let overallToBlock: bigint = firstWindow.toBlock;
 
-    const decodedEvents: MirroredLaunchpadEvent[] = [];
-    for (const log of rawLogs) {
-      const rawTopics = Array.isArray((log as any).topics) ? ((log as any).topics as readonly `0x${string}`[]) : [];
-      const parsed = decodeLaunchpadEventLog(
-        {
-          address: log.address,
-          data: log.data,
-          topics: rawTopics,
-          blockNumber: log.blockNumber,
-          transactionHash: log.transactionHash,
-          logIndex: log.logIndex,
-        },
-        boundTokenAddress
-      );
-      if (parsed) decodedEvents.push(parsed);
+    let currentWindow: ReturnType<typeof computeIncrementalBlockWindow> = firstWindow;
+    while (currentWindow && chunksProcessed < maxChunks) {
+      const rawLogs = await client.getLogs({
+        address: launchpadContract as `0x${string}`,
+        fromBlock: currentWindow.fromBlock,
+        toBlock: currentWindow.toBlock,
+      });
+
+      const decodedEvents: MirroredLaunchpadEvent[] = [];
+      for (const log of rawLogs) {
+        const rawTopics = Array.isArray((log as any).topics) ? ((log as any).topics as readonly `0x${string}`[]) : [];
+        const parsed = decodeLaunchpadEventLog(
+          {
+            address: log.address,
+            data: log.data,
+            topics: rawTopics,
+            blockNumber: log.blockNumber,
+            transactionHash: log.transactionHash,
+            logIndex: log.logIndex,
+          },
+          boundTokenAddress
+        );
+        if (parsed) decodedEvents.push(parsed);
+      }
+
+      const applied = await applyMirroredEventsToPostgres(pool, networkId, decodedEvents);
+      // Advance PostgreSQL SSOT cursor checkpoint even on 0-log quiet windows to prevent infinite stall
+      await upsertChainSyncCursorCheckpoint(pool, networkId, launchpadContract, currentWindow.toBlock);
+
+      totalLogsScanned += rawLogs.length;
+      totalEventsDecoded += decodedEvents.length;
+      totalEventsInserted += applied.eventsInserted;
+      totalLaunchesUpdated += applied.launchesUpdated;
+      overallToBlock = currentWindow.toBlock;
+      cursorBlock = currentWindow.toBlock;
+      chunksProcessed += 1;
+
+      if (performance.now() - startMs >= timeBudgetMs) {
+        break;
+      }
+
+      currentWindow = computeIncrementalBlockWindow({
+        lastIndexedBlock: cursorBlock,
+        latestBlock,
+        maxBlockSpan: 2000n,
+        finalityLag: 1n,
+      });
     }
-
-    const applied = await applyMirroredEventsToPostgres(pool, networkId, decodedEvents);
 
     return NextResponse.json(
       {
@@ -182,13 +218,14 @@ export async function GET(req: NextRequest) {
           status: 'SYNCED',
           networkId,
           launchpadContract,
-          fromBlock: window.fromBlock.toString(),
-          toBlock: window.toBlock.toString(),
+          fromBlock: overallFromBlock.toString(),
+          toBlock: overallToBlock.toString(),
           latestBlock: latestBlock.toString(),
-          logsScanned: rawLogs.length,
-          eventsDecoded: decodedEvents.length,
-          eventsInserted: applied.eventsInserted,
-          launchesUpdated: applied.launchesUpdated,
+          chunksProcessed,
+          logsScanned: totalLogsScanned,
+          eventsDecoded: totalEventsDecoded,
+          eventsInserted: totalEventsInserted,
+          launchesUpdated: totalLaunchesUpdated,
           elapsedMs: Math.round(performance.now() - startMs),
         },
         timestamp: new Date().toISOString(),

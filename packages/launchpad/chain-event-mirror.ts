@@ -354,3 +354,52 @@ export async function applyMirroredEventsToPostgres(
 
   return { eventsInserted, launchesUpdated };
 }
+
+export const CHAIN_SYNC_CURSOR_EVENT_NAME = '__CURSOR_CHECKPOINT__' as const;
+const ZERO_TX_HASH = '0x0000000000000000000000000000000000000000000000000000000000000000';
+
+export function computeCursorCheckpointId(networkId: string, contractAddress: string): string {
+  return computeDeterministicChainEventId(
+    networkId,
+    `cursor-checkpoint:${String(contractAddress || '').trim().toLowerCase()}`,
+    0
+  );
+}
+
+/**
+ * Advances a single deterministic PostgreSQL SSOT cursor checkpoint row per `(networkId, contractAddress)`
+ * inside `chain_events` (`ON CONFLICT (id) DO UPDATE`) so quiet 2,000-block windows with 0 contract logs
+ * never stall the incremental indexer (0 DDL, 0 table bloat).
+ */
+export async function upsertChainSyncCursorCheckpoint(
+  pool: { query: (sql: string, params?: unknown[]) => Promise<{ rowCount?: number | null; rows: any[] }> },
+  networkId: string,
+  contractAddress: string,
+  syncedToBlock: bigint
+): Promise<void> {
+  const checkpointId = computeCursorCheckpointId(networkId, contractAddress);
+  const payload = {
+    cursorCheckpoint: true,
+    contractAddress,
+    syncedToBlock: syncedToBlock.toString(),
+    updatedAt: new Date().toISOString(),
+  };
+  await pool.query(
+    `INSERT INTO chain_events (
+       id, network_id, block_number, tx_hash, event_name, contract_address, event_data, indexed_at
+     ) VALUES ($1::uuid, $2, $3::bigint, $4, $5, $6, $7::jsonb, NOW())
+     ON CONFLICT (id) DO UPDATE SET
+       block_number = GREATEST(chain_events.block_number, EXCLUDED.block_number),
+       event_data = EXCLUDED.event_data,
+       indexed_at = NOW()`,
+    [
+      checkpointId,
+      networkId,
+      syncedToBlock.toString(),
+      ZERO_TX_HASH,
+      CHAIN_SYNC_CURSOR_EVENT_NAME,
+      contractAddress,
+      JSON.stringify(payload),
+    ]
+  );
+}

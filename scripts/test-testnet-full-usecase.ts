@@ -565,6 +565,27 @@ async function runFullTestnetUsecase() {
       `DELETE /api/agent/session-allowance revoked active EIP-712 delegation immediately (HTTP ${saDelRes.status})`
     );
 
+    // Phase FW: Replaying previously signed/revoked EIP-712 digest must fail closed with HTTP 409
+    const saReplayRes = await fetch(`${BASE_URL}/api/agent/session-allowance`, {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify({
+        delegateAddress: subWallet.address,
+        chainId: 8453,
+        dailySpendCapUsd: 250,
+        expiresAtIso: saPrepJson?.data?.expiresAtIso,
+        allowedContracts: ['0x0000000000001fF3684f28c67538d4D072C22734'],
+        allowedActions: ['SWAP_DEX'],
+        nonce: typedData?.message?.nonce,
+        signature: validSaSig,
+      }),
+    });
+    const saReplayJson: any = await saReplayRes.json().catch(() => ({}));
+    assert(
+      saReplayRes.status === 409 && String(saReplayJson?.error || '').includes('REPLAYED_EIP712_DIGEST'),
+      `POST /api/agent/session-allowance strictly rejected replayed EIP-712 digest (HTTP ${saReplayRes.status})`
+    );
+
     // =========================================================================
     // STAGE 7: KOL Hub, Active Bounties & Public Transparency
     // =========================================================================

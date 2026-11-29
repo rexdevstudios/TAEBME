@@ -183,7 +183,7 @@ export async function GET(req: NextRequest) {
             .query(
               `SELECT
                  network_id,
-                 COUNT(*)::int AS cnt,
+                 COUNT(*) FILTER (WHERE event_name <> '__CURSOR_CHECKPOINT__')::int AS cnt,
                  MAX(block_number)::text AS last_block,
                  MAX(indexed_at) AS last_indexed_at
                FROM chain_events

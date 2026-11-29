@@ -98,6 +98,6 @@ describe('Phase FV: Dual-ABI Core Event Mirror, Cold-Start startBlock, EIP-712 R
     expect(tradingSrc).toContain('Confirm Pre-Flight Warning Above to Unlock Sign');
 
     const ciSrc = fs.readFileSync(path.join(ROOT, '.github/workflows/daily-dual-blackbox.yml'), 'utf-8');
-    expect(ciSrc).toMatch(/Testnet E2E \(60\)/);
+    expect(ciSrc).toMatch(/Testnet E2E \(6[0-9]\)/);
   });
 });

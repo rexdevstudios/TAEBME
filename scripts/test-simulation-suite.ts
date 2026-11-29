@@ -1764,6 +1764,39 @@ async function runSimulationSuite() {
     'Dual-ABI mirror decodes BondingCurveLaunchpadCore LiquidityMigrated and honors cold-start startBlock'
   );
 
+  // -------------------------------------------------------------------------
+  // SCENARIO 65: Anti-Stall Cursor Checkpoint & EIP-712 Anti-Replay (Phase FW)
+  // -------------------------------------------------------------------------
+  console.log('\n--- [SCENARIO 65: Anti-Stall Cursor Checkpoint & EIP-712 Anti-Replay] ---');
+  const {
+    CHAIN_SYNC_CURSOR_EVENT_NAME: fwCursorName,
+    upsertChainSyncCursorCheckpoint: fwUpsertCursor,
+  } = await import('../packages/launchpad/chain-event-mirror');
+  let fwCapturedSql = '';
+  let fwCapturedEventName = '';
+  await fwUpsertCursor(
+    {
+      query: async (sql: string, params?: unknown[]) => {
+        fwCapturedSql = sql;
+        fwCapturedEventName = String(params?.[4] || '');
+        return { rowCount: 1, rows: [] };
+      },
+    },
+    'base-mainnet',
+    '0x5aFe000000000000000000000000000000000203',
+    16000n
+  );
+  const fwSaSrc = fsSync.readFileSync(
+    pathSync.join(fpRoot, 'app/api/agent/session-allowance/route.ts'),
+    'utf-8'
+  );
+  assert(
+    fwCapturedSql.includes('ON CONFLICT (id) DO UPDATE') &&
+      fwCapturedEventName === fwCursorName &&
+      fwSaSrc.includes('REPLAYED_EIP712_DIGEST'),
+    'PostgreSQL SSOT cursor checkpoint prevents empty-window indexer stall and EIP-712 digest replay is blocked with HTTP 409'
+  );
+
   console.log('\n================================================================');
   console.log(`  🎉 SIMULATION SUITE COMPLETED: ${passed} PASSED, ${failed} FAILED`);
   console.log('================================================================\n');

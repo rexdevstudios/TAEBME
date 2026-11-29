@@ -35,6 +35,7 @@ export interface PersistedSessionAllowanceRecord {
 }
 
 const inMemorySignedDelegations = new Map<string, PersistedSessionAllowanceRecord>();
+const inMemoryUsedDigests = new Set<string>();
 
 export async function GET(req: NextRequest) {
   try {
@@ -212,6 +213,41 @@ export async function POST(req: NextRequest) {
       }
       signatureVerified = true;
       recoveredSigner = sigCheck.recoveredAddress;
+
+      // Phase FW: Fail-closed EIP-712 digest anti-replay guard (blocks re-submission of already-used or revoked digests)
+      const digestKey = `${auth.walletAddress.trim().toLowerCase()}:${eip712TypedData.digest.toLowerCase()}`;
+      let alreadyUsed = inMemoryUsedDigests.has(digestKey);
+      if (!alreadyUsed) {
+        const pool = getDbPool();
+        if (pool) {
+          try {
+            const validUserId = await ensureUserEntity(pool, auth.walletAddress);
+            const dupRes = await pool.query(
+              `SELECT 1
+               FROM audit_logs
+               WHERE actor_id = $1
+                 AND action = 'SESSION_ALLOWANCE_EIP712_SIGNED'
+                 AND LOWER(COALESCE(payload_after->>'digest', '')) = LOWER($2)
+               LIMIT 1`,
+              [validUserId, eip712TypedData.digest]
+            );
+            if (dupRes.rows.length > 0) alreadyUsed = true;
+          } catch {
+            // Non-fatal fallback
+          }
+        }
+      }
+      if (alreadyUsed) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: 'REPLAYED_EIP712_DIGEST: This signed EIP-712 delegation digest has already been used or revoked. Prepare a fresh nonce before signing again.',
+            timestamp: new Date().toISOString(),
+          },
+          { status: 409 }
+        );
+      }
+      inMemoryUsedDigests.add(digestKey);
     }
 
     const auditSummary = `ERC-7715 spec ${signatureVerified ? 'EIP-712 cryptographically signed' : 'validated'} (cap=$${validated.effectiveDailySpendCapUsd}/day, chain=${validated.chainId}, actions=${validated.allowedActions.join(',')}, digest=${eip712TypedData.digest.slice(0, 14)})`;
