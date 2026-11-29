@@ -38,13 +38,18 @@ export interface OwnedSubWalletVerifyResult {
 const DEFAULT_TTL_MS = 10 * 60 * 1000; // 10 minutes
 
 function resolveProofHmacSecret(overrideSecret?: string): string {
-  return (
+  const configured =
     overrideSecret ||
     process.env.MASTER_VAULT_KEY ||
     process.env.SESSION_SECRET ||
-    process.env.CREDENTIAL_ENCRYPTION_KEY ||
-    'poolnet-owned-subwallet-proof-hmac-v1'
-  );
+    process.env.CREDENTIAL_ENCRYPTION_KEY;
+  const appEnv = (process.env.APP_ENV || process.env.NEXT_PUBLIC_APP_ENV || '').trim().toLowerCase();
+  if (!configured && process.env.NODE_ENV === 'production' && appEnv === 'production') {
+    throw new Error(
+      'FATAL_CONFIG_ERROR: Owned-wallet proof HMAC secret (MASTER_VAULT_KEY or SESSION_SECRET) must be configured in production.'
+    );
+  }
+  return configured || 'poolnet-owned-subwallet-proof-hmac-v1';
 }
 
 function signChallengePayload(payloadB64: string, secret: string): string {

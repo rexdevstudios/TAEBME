@@ -598,7 +598,8 @@ export async function verifyByokLlmKeyLive(params: {
   let url = '';
   let headers: Record<string, string> = {};
   if (params.provider === 'GEMINI') {
-    url = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(cleanKey)}&pageSize=1`;
+    url = 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=1';
+    headers = { 'x-goog-api-key': cleanKey };
   } else if (params.provider === 'OPENAI') {
     url = 'https://api.openai.com/v1/models';
     headers = { Authorization: `Bearer ${cleanKey}` };

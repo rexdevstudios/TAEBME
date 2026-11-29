@@ -1,9 +1,10 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { BarChart2, ExternalLink, MessageSquarePlus, RefreshCw } from 'lucide-react';
 import { InteractiveCandlestickChart, OhlcvCandle } from './InteractiveCandlestickChart';
 import { useLocale } from '../context/LocaleContext';
+import { formatApiErrorMessage } from '@packages/launchpad/web3-provider';
 import type { ChartCandleMarker, KolConsensusReport } from '@packages/intelligence/kol-chart-overlay';
 
 interface TokenMarketChartPanelProps {
@@ -35,6 +36,8 @@ export function TokenMarketChartPanel({
   const [kolConsensus, setKolConsensus] = useState<KolConsensusReport | null>(null);
   const [chartSource, setChartSource] = useState<string>('BONDING_CURVE');
   const [loading, setLoading] = useState(true);
+  const [chartError, setChartError] = useState<string | null>(null);
+  const fetchAbortRef = useRef<AbortController | null>(null);
   const [embedTheme, setEmbedTheme] = useState<'dark' | 'light'>('dark');
   const [showCalloutForm, setShowCalloutForm] = useState(false);
   const [calloutText, setCalloutText] = useState('');
@@ -55,7 +58,11 @@ export function TokenMarketChartPanel({
   }, []);
 
   const fetchCandles = async (tf: string) => {
+    fetchAbortRef.current?.abort();
+    const controller = new AbortController();
+    fetchAbortRef.current = controller;
     setLoading(true);
+    setChartError(null);
     try {
       const qs = new URLSearchParams({
         chain,
@@ -65,23 +72,35 @@ export function TokenMarketChartPanel({
         raised: String(raisedAmount || 0),
         target: String(graduationThreshold || 69000),
       });
-      const res = await fetch(`/api/market/chart?${qs.toString()}`);
+      const res = await fetch(`/api/market/chart?${qs.toString()}`, { signal: controller.signal });
+      if (!res.ok) {
+        setChartError(`Chart endpoint returned HTTP ${res.status}`);
+        return;
+      }
       const json = await res.json();
       if (json?.success && Array.isArray(json.data?.candles)) {
         setCandles(json.data.candles);
         setChartSource(json.data.chartSource || 'BONDING_CURVE');
         setChartMarkers(Array.isArray(json.data.chartMarkers) ? json.data.chartMarkers : []);
         setKolConsensus(json.data.kolConsensus || null);
+      } else {
+        setChartError(formatApiErrorMessage(json?.error, 'Data candlestick tidak tersedia'));
       }
-    } catch {
-      // Keep last known candles safely
+    } catch (err: any) {
+      if (err?.name === 'AbortError') return;
+      setChartError(err?.message || 'Gagal memuat candlestick chart');
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
     fetchCandles(interval);
+    return () => {
+      fetchAbortRef.current?.abort();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chain, contractAddress, interval]);
 
@@ -107,7 +126,7 @@ export function TokenMarketChartPanel({
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok || !json?.success) {
-        setCalloutFeedback(`Notice: ${json?.error || `HTTP ${res.status}`}`);
+        setCalloutFeedback(`Notice: ${formatApiErrorMessage(json?.error, `HTTP ${res.status}`)}`);
         return;
       }
       setCalloutText('');
@@ -366,6 +385,22 @@ export function TokenMarketChartPanel({
       )}
 
       {/* Chart Canvas */}
+      {chartError && (
+        <div
+          style={{
+            marginBottom: '10px',
+            padding: '8px 12px',
+            borderRadius: '6px',
+            fontSize: '11px',
+            fontWeight: 700,
+            backgroundColor: 'var(--color-badge-warning-bg)',
+            color: 'var(--color-badge-warning-text)',
+            border: '1px solid var(--color-badge-warning-border)',
+          }}
+        >
+          Notice: {chartError}
+        </div>
+      )}
       {chartMode === 'NATIVE' ? (
         <InteractiveCandlestickChart
           candles={candles}

@@ -161,20 +161,25 @@ export function resolveChainAddressExplorerUrl(chain: string, address: string): 
   return `https://basescan.org/address/${cleanAddr}`;
 }
 
+export interface TransparencyAuditLaunchRow {
+  name: string;
+  ticker: string;
+  chain: string;
+  contractAddress: string;
+  raisedUsd?: number;
+  status?: string;
+  isGraduated?: boolean;
+  explorerUrl?: string;
+}
+
 export interface TransparencyAuditExportPayload {
   network: string;
   generatedAt?: string;
+  updatedAt?: string;
   fees: TransparencyFeeSplitSummary;
   monthly: MonthlyTransparencyRow[];
-  recentLaunches?: Array<{
-    name: string;
-    ticker: string;
-    chain: string;
-    contractAddress: string;
-    raisedUsd: number;
-    status: string;
-    explorerUrl: string;
-  }>;
+  recentLaunches?: TransparencyAuditLaunchRow[];
+  recentProofs?: TransparencyAuditLaunchRow[];
 }
 
 function escapeAuditCsvCell(raw: unknown): string {
@@ -212,7 +217,9 @@ export function serializeTransparencyReportToCsv(report: TransparencyAuditExport
     );
   }
 
-  for (const l of report.recentLaunches || []) {
+  const proofs = report.recentLaunches ?? report.recentProofs ?? [];
+  for (const l of proofs) {
+    const resolvedStatus = l.status || (l.isGraduated ? 'GRADUATED' : 'ACTIVE');
     lines.push(
       [
         'ONCHAIN_LAUNCH',
@@ -222,7 +229,7 @@ export function serializeTransparencyReportToCsv(report: TransparencyAuditExport
         '',
         '',
         '',
-        l.status,
+        resolvedStatus,
         l.explorerUrl || resolveChainAddressExplorerUrl(l.chain, l.contractAddress),
       ]
         .map(escapeAuditCsvCell)
@@ -237,15 +244,16 @@ export function serializeTransparencyReportToCsv(report: TransparencyAuditExport
  * Serializes Platform Transparency data into a canonical JSON audit bundle (Phase CY).
  */
 export function serializeTransparencyReportToJson(report: TransparencyAuditExportPayload): string {
+  const proofs = report.recentLaunches ?? report.recentProofs ?? [];
   return JSON.stringify(
     {
       schemaVersion: 'poolnet.audit.transparency.v1',
       exportedAt: new Date().toISOString(),
       network: report.network,
-      generatedAt: report.generatedAt || new Date().toISOString(),
+      generatedAt: report.generatedAt || report.updatedAt || new Date().toISOString(),
       fees: report.fees,
       monthly: report.monthly,
-      recentLaunches: report.recentLaunches || [],
+      recentLaunches: proofs,
     },
     null,
     2

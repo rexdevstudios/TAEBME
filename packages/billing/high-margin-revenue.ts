@@ -11,6 +11,32 @@ export const BOOSTED_CHECKIN_FEE_ETH = '0.00008';
 export const BOOSTED_CHECKIN_BONUS_XP = 25; // Added on top of base 25 XP -> 50 XP total
 export const BOOSTED_CHECKIN_BONUS_CREDITS = 10; // Added on top of base 5 cr -> 15 cr total
 
+export const CANONICAL_PLAN_ETH_PRICES: Record<'FREE' | 'CREATOR' | 'TRADER' | 'AGENT', string> = {
+  FREE: '0',
+  CREATOR: '0.015',
+  TRADER: '0.025',
+  AGENT: '0.045',
+};
+
+/**
+ * Pure deterministic calculation of required wei for paid subscription tiers after discount.
+ * Uses integer wei math with 1% rounding tolerance while strictly blocking 1-wei payment spoofing.
+ */
+export function computeRequiredPlanWei(
+  planId: 'FREE' | 'CREATOR' | 'TRADER' | 'AGENT',
+  discountPct: number
+): bigint {
+  const ethStr = CANONICAL_PLAN_ETH_PRICES[planId] || '0';
+  const [wholePart = '0', fracPart = ''] = ethStr.split('.');
+  const fracPadded = (fracPart + '000000000000000000').slice(0, 18);
+  const baseWei = BigInt(wholePart) * BigInt('1000000000000000000') + BigInt(fracPadded);
+  if (baseWei <= BigInt(0)) return BigInt(0);
+  const clampedDiscount = Math.max(0, Math.min(100, Math.round(Number(discountPct) || 0)));
+  if (clampedDiscount >= 100) return BigInt(0);
+  const exactDiscounted = (baseWei * BigInt(100 - clampedDiscount)) / BigInt(100);
+  return exactDiscounted > BigInt(100) ? (exactDiscounted * BigInt(99)) / BigInt(100) : exactDiscounted;
+}
+
 export type FeaturedBoostTierId = 'BOOST_24H' | 'BOOST_72H';
 
 export interface FeaturedBoostTier {

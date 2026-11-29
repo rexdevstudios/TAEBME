@@ -63,10 +63,10 @@ export function ByokLlmVaultPanel({
 
   const isByokAllowed = maxKeys > 0;
 
-  const loadKeys = async (prov: ByokVaultTab) => {
+  const loadKeys = async (prov: ByokVaultTab, signal?: AbortSignal) => {
     if (!isConnected) return;
     try {
-      const res = await fetch(`/api/user/provider-keys?provider=${prov}`);
+      const res = await fetch(`/api/user/provider-keys?provider=${prov}`, { signal });
       const json = await res.json();
       if (json?.success && json.data) {
         setKeys(json.data.keys || []);
@@ -84,7 +84,9 @@ export function ByokLlmVaultPanel({
   };
 
   useEffect(() => {
-    loadKeys(activeTab);
+    const controller = new AbortController();
+    loadKeys(activeTab, controller.signal);
+    return () => controller.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isConnected, activeTab]);
 

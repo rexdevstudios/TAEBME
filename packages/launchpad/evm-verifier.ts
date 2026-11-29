@@ -384,13 +384,69 @@ export interface EvmNativePaymentCheckResult {
 
 export interface EvmNativePaymentVerification {
   status: 'confirmed' | 'pending' | 'failed' | 'mismatch' | 'unknown' | 'error';
-  code?: 'RECIPIENT_MISMATCH' | 'SENDER_MISMATCH' | 'INSUFFICIENT_PAYMENT_VALUE';
+  code?: 'RECIPIENT_MISMATCH' | 'SENDER_MISMATCH' | 'INSUFFICIENT_PAYMENT_VALUE' | 'UNSUPPORTED_PAYMENT_CHAIN';
   from?: string;
   to?: string;
   valueWei?: bigint;
   blockNumber?: bigint;
   confirmations?: number;
   reason?: string;
+}
+
+const PRODUCTION_ALLOWED_ETH_PAYMENT_CHAINS = new Set([
+  'base',
+  'base-mainnet',
+  'ethereum',
+  'ethereum-mainnet',
+  'arbitrum',
+  'arbitrum-mainnet',
+  'optimism',
+  'optimism-mainnet',
+]);
+
+const NON_PRODUCTION_ALLOWED_ETH_PAYMENT_CHAINS = new Set([
+  ...PRODUCTION_ALLOWED_ETH_PAYMENT_CHAINS,
+  'base-sepolia',
+  'sepolia',
+]);
+
+/**
+ * Validates that native ETH payment verification only accepts real ETH chains in production
+ * (blocking base-sepolia free faucet ETH and non-ETH gas chains like arc-mainnet/bsc/polygon).
+ */
+export function validatePaymentChainForEnvironment(
+  chain: string,
+  appEnvOverride?: string
+): { ok: boolean; normalizedChain: string; reason?: string } {
+  const normalizedChain = String(chain || 'base-mainnet').trim().toLowerCase();
+  const env = (
+    appEnvOverride ||
+    process.env.APP_ENV ||
+    process.env.NEXT_PUBLIC_APP_ENV ||
+    (process.env.NODE_ENV === 'production' ? 'production' : 'development')
+  )
+    .trim()
+    .toLowerCase();
+
+  if (env === 'production') {
+    if (!PRODUCTION_ALLOWED_ETH_PAYMENT_CHAINS.has(normalizedChain)) {
+      return {
+        ok: false,
+        normalizedChain,
+        reason: `UNSUPPORTED_PAYMENT_CHAIN: Chain '${normalizedChain}' is not permitted for production native ETH payments (use base-mainnet).`,
+      };
+    }
+    return { ok: true, normalizedChain };
+  }
+
+  if (!NON_PRODUCTION_ALLOWED_ETH_PAYMENT_CHAINS.has(normalizedChain)) {
+    return {
+      ok: false,
+      normalizedChain,
+      reason: `UNSUPPORTED_PAYMENT_CHAIN: Chain '${normalizedChain}' is not a supported native ETH payment chain.`,
+    };
+  }
+  return { ok: true, normalizedChain };
 }
 
 export function ethStringToWei(ethAmount: string): bigint {
@@ -453,6 +509,8 @@ export async function verifyEvmNativePayment(params: {
   expectedTo: string;
   minValueWei: bigint;
   minConfirmations?: number;
+  maxPollAttempts?: number;
+  pollIntervalMs?: number;
   customClient?: PublicClient;
 }): Promise<EvmNativePaymentVerification> {
   const chain = params.chain || 'base-mainnet';
@@ -463,19 +521,52 @@ export async function verifyEvmNativePayment(params: {
     };
   }
 
+  const chainCheck = validatePaymentChainForEnvironment(chain);
+  if (!chainCheck.ok) {
+    return {
+      status: 'mismatch',
+      code: 'UNSUPPORTED_PAYMENT_CHAIN',
+      reason: chainCheck.reason,
+    };
+  }
+
   try {
-    const client = params.customClient ?? getEvmPublicClient(chain);
+    const client = params.customClient ?? getEvmPublicClient(chainCheck.normalizedChain);
     if (!client) {
       return {
         status: 'error',
-        reason: `UNSUPPORTED_EVM_CHAIN: Chain '${chain}' is not supported by EVM verifier`,
+        reason: `UNSUPPORTED_EVM_CHAIN: Chain '${chainCheck.normalizedChain}' is not supported by EVM verifier`,
       };
     }
 
-    const [receipt, tx] = await Promise.all([
-      client.getTransactionReceipt({ hash: params.txHash as `0x${string}` }),
-      client.getTransaction({ hash: params.txHash as `0x${string}` }),
-    ]);
+    const maxAttempts = Math.max(1, Math.min(5, params.maxPollAttempts ?? (params.customClient ? 1 : 3)));
+    const pollDelayMs = Math.max(200, Math.min(3000, params.pollIntervalMs ?? 1200));
+    let receipt: Awaited<ReturnType<PublicClient['getTransactionReceipt']>> | null = null;
+    let tx: Awaited<ReturnType<PublicClient['getTransaction']>> | null = null;
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        const [r, t] = await Promise.all([
+          client.getTransactionReceipt({ hash: params.txHash as `0x${string}` }),
+          client.getTransaction({ hash: params.txHash as `0x${string}` }),
+        ]);
+        receipt = r;
+        tx = t;
+        if (receipt && tx) break;
+      } catch (pollErr: any) {
+        const errText = String(pollErr?.message || pollErr || '');
+        const isNotFound =
+          errText.includes('could not be found') ||
+          errText.includes('not found') ||
+          errText.includes('TransactionReceiptNotFound');
+        if (!isNotFound || attempt >= maxAttempts - 1) {
+          throw pollErr;
+        }
+      }
+      if (attempt < maxAttempts - 1) {
+        await new Promise((resolve) => setTimeout(resolve, pollDelayMs));
+      }
+    }
 
     if (!receipt || !tx) {
       return {

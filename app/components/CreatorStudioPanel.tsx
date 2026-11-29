@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import { Sparkles, Image as ImageIcon, Share2, ExternalLink, AlertTriangle, CheckCircle2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { formatApiErrorMessage } from '@packages/launchpad/web3-provider';
 
 interface CreatorStudioPanelProps {
   tokenName: string;
@@ -45,9 +46,9 @@ export function CreatorStudioPanel({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'generate-identity', trendPrompt: trendPrompt.trim() }),
       });
-      const json = await res.json();
-      if (!res.ok || !json.success) {
-        setErrorMsg(`Asset Studio (${res.status}): ${json.error || 'Gagal menghasilkan identitas'}`);
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        setErrorMsg(`Asset Studio (${res.status}): ${formatApiErrorMessage(json?.error, 'Gagal menghasilkan identitas')}`);
         return;
       }
       setGeneratedIdentity(json.data.identity);
@@ -61,8 +62,8 @@ export function CreatorStudioPanel({
       setStatusMsg(
         `OK: Identitas $${json.data.identity.ticker} ("${json.data.identity.name}") siap (${json.data.provider}) dan otomatis terisi ke form draft.`
       );
-    } catch (err: any) {
-      setErrorMsg(`Koneksi gagal: ${err?.message || 'Unknown error'}`);
+    } catch (err: unknown) {
+      setErrorMsg(`Koneksi gagal: ${formatApiErrorMessage(err, 'Unknown error')}`);
     } finally {
       setBusy(null);
     }
@@ -87,9 +88,9 @@ export function CreatorStudioPanel({
           identity: generatedIdentity || undefined,
         }),
       });
-      const json = await res.json();
-      if (!res.ok || !json.success) {
-        setErrorMsg(`Logo Studio (${res.status}): ${json.error || 'Gagal menghasilkan logo'}`);
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        setErrorMsg(`Logo Studio (${res.status}): ${formatApiErrorMessage(json?.error, 'Gagal menghasilkan logo')}`);
         return;
       }
       setLogoDataUri(json.data.imageDataUri);
@@ -110,8 +111,8 @@ export function CreatorStudioPanel({
           ? `OK: Logo dibuat & terunggah ke IPFS Pinata (${json.data.byteLength} bytes${providerLabel}).`
           : `OK: Logo preview siap (${json.data.byteLength} bytes${providerLabel}).`
       );
-    } catch (err: any) {
-      setErrorMsg(`Koneksi gagal: ${err?.message || 'Unknown error'}`);
+    } catch (err: unknown) {
+      setErrorMsg(`Koneksi gagal: ${formatApiErrorMessage(err, 'Unknown error')}`);
     } finally {
       setBusy(null);
     }
@@ -143,15 +144,15 @@ export function CreatorStudioPanel({
           telegramUrl: generatedIdentity?.telegram,
         }),
       });
-      const json = await res.json();
-      if (!res.ok || !json.success) {
-        setErrorMsg(`Growth Pack (${res.status}): ${json.error || 'Gagal membuat Growth Pack'}`);
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        setErrorMsg(`Growth Pack (${res.status}): ${formatApiErrorMessage(json?.error, 'Gagal membuat Growth Pack')}`);
         return;
       }
       setGrowthPack(json.data);
       setStatusMsg(`Growth Launch Pack untuk $${symbol.toUpperCase()} (OG SVG 1200x630 + DexScreener + GeckoTerminal) siap.`);
-    } catch (err: any) {
-      setErrorMsg(`Koneksi gagal: ${err?.message || 'Unknown error'}`);
+    } catch (err: unknown) {
+      setErrorMsg(`Koneksi gagal: ${formatApiErrorMessage(err, 'Unknown error')}`);
     } finally {
       setBusy(null);
     }

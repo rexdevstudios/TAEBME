@@ -65,8 +65,9 @@ export function AutoPilotControlPanel({ isConnected, draftTemplate }: AutoPilotC
       setData(null);
       return;
     }
+    const controller = new AbortController();
     setLoading(true);
-    fetch('/api/agent/autopilot', { credentials: 'same-origin' })
+    fetch('/api/agent/autopilot', { credentials: 'same-origin', signal: controller.signal })
       .then((r) => r.json())
       .then((json) => {
         if (json?.success && json.data) {
@@ -85,6 +86,7 @@ export function AutoPilotControlPanel({ isConnected, draftTemplate }: AutoPilotC
       })
       .catch(() => {})
       .finally(() => setLoading(false));
+    return () => controller.abort();
   }, [isConnected]);
 
   // Phase EZ: Non-custodial 1-click Draft Pre-Fill from Signal Marketplace (never auto-enables trading)

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { TradingRiskGate } from '@packages/trading/risk-gate';
+import { TradingRiskGate, resolveRiskGateSpotPriceUsd } from '@packages/trading/risk-gate';
 import { rateLimiter } from '@packages/auth/rate-limiter';
+import { computeEffectiveUserRiskLimits } from '@packages/billing/subscriptions-engine';
 import { ApiResponse, CreateTradeIntentRequest } from '@packages/shared/contracts/api-contracts';
 import { TradeIntentInput, UserRiskLimits } from '@packages/shared/types/domain';
 import { requireCapability } from '@packages/auth/session';
@@ -96,22 +97,56 @@ export async function POST(req: NextRequest) {
       idempotencyKey: body.idempotencyKey || `intent-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     };
 
+    // Authoritatively query active kill switches, entitlement, clamped per-user risk limits & 24h exposure
+    const [activeKillSwitches, userEntitlement, platformCfg, userRiskPolicy, riskExposure24h, resolvedSpotPrice] =
+      await Promise.all([
+        defaultKillSwitchDbAdapter.getActiveKillSwitches(),
+        defaultBillingDbAdapter.getUserEntitlement(auth.user.userId),
+        defaultBillingDbAdapter.getPlatformFeeAndRiskConfig().catch(() => null),
+        defaultBillingDbAdapter.getUserRiskPolicy(auth.walletAddress).catch(() => null),
+        defaultBillingDbAdapter.getUser24hRiskExposure(auth.user.userId).catch(() => ({
+          currentDailyLossUsd: 0,
+          currentOpenPositions: 0,
+        })),
+        resolveRiskGateSpotPriceUsd({ symbol: intent.symbol, providedPrice: intent.price }),
+      ]);
+
+    const effectiveLimits = computeEffectiveUserRiskLimits({
+      planId: userEntitlement.planId,
+      userPolicy: userRiskPolicy,
+      platformGlobalCap: platformCfg,
+    });
+
+    if (effectiveLimits.allowedSymbols.length > 0) {
+      const normalizedTarget = intent.symbol.replace('/', '').toUpperCase();
+      const matched = effectiveLimits.allowedSymbols.some(
+        (allowed) => allowed.replace('/', '').toUpperCase() === normalizedTarget
+      );
+      if (!matched) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: {
+              code: 'SYMBOL_NOT_WHITELISTED',
+              message: `Symbol "${intent.symbol}" is outside your personal allowedSymbols policy.`,
+            },
+            timestamp: new Date().toISOString(),
+          },
+          { status: 400 }
+        );
+      }
+    }
+
     const userLimits: UserRiskLimits = {
-      maxOrderValueUsd: 10000,
-      maxDailyLossUsd: 1000,
-      currentDailyLossUsd: 0,
+      maxOrderValueUsd: effectiveLimits.maxOrderValueUsd,
+      maxDailyLossUsd: effectiveLimits.maxDailyLossUsd,
+      currentDailyLossUsd: riskExposure24h.currentDailyLossUsd,
       maxOpenPositions: 5,
-      currentOpenPositions: 0,
+      currentOpenPositions: riskExposure24h.currentOpenPositions,
     };
 
-    // Authoritatively query active kill switches from PostgreSQL SSOT (Fail-Closed)
-    const activeKillSwitches = await defaultKillSwitchDbAdapter.getActiveKillSwitches();
-
-    // Authoritatively resolve user subscription plan & live trading entitlement from PostgreSQL SSOT (Fail-Closed)
-    const userEntitlement = await defaultBillingDbAdapter.getUserEntitlement(auth.user.userId);
-
     const { status, decision } = TradingRiskGate.evaluateIntent(
-      intent,
+      { ...intent, price: resolvedSpotPrice },
       userLimits,
       userEntitlement,
       activeKillSwitches

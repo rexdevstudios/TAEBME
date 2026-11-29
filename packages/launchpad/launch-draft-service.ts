@@ -167,6 +167,7 @@ export class LaunchDraftService {
       ticker: req.ticker.toUpperCase(),
       description: req.description,
       imageUrl: req.imageUrl,
+      socialLinks: req.socialLinks || {},
       launchMode: req.launchMode,
       targetChain: req.targetChain || 'base-mainnet',
       totalSupply: req.totalSupply || '1000000000',

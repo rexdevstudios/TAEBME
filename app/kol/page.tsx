@@ -39,6 +39,7 @@ import {
   getLaunchpadContract,
   normalizeWeb3Error,
   getExplorerUrl,
+  formatApiErrorMessage,
 } from '@packages/launchpad/web3-provider';
 
 interface BountyCampaignView {
@@ -122,6 +123,7 @@ export default function KolHubPage() {
   // Load existing profile & campaigns with URL deep-linking support
   useEffect(() => {
     let urlLaunchId: string | null = null;
+    let urlCampaignId: string | null = null;
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       const tabParam = params.get('tab');
@@ -137,6 +139,7 @@ export default function KolHubPage() {
         setActiveLaunchFilter(launchIdParam);
       }
       if (campaignIdParam) {
+        urlCampaignId = campaignIdParam;
         setSelectedCampaignId(campaignIdParam);
       }
       if (refParam && /^0x[a-fA-F0-9]{40}$/.test(refParam.trim())) {
@@ -144,7 +147,7 @@ export default function KolHubPage() {
       }
     }
 
-    fetchCampaigns(urlLaunchId || undefined);
+    fetchCampaigns(urlLaunchId || undefined, urlCampaignId || undefined);
     if (walletAddress) {
       fetchProfile(walletAddress);
       fetchReferralStats();
@@ -192,17 +195,19 @@ export default function KolHubPage() {
     }
   };
 
-  const fetchCampaigns = async (targetLaunchId?: string) => {
+  const fetchCampaigns = async (targetLaunchId?: string, preferredCampaignId?: string) => {
     try {
       const url = targetLaunchId
         ? `/api/launchpad/bounty?launchId=${encodeURIComponent(targetLaunchId)}`
         : '/api/launchpad/bounty';
       const res = await fetch(url);
-      const json = await res.json();
-      if (json.success && json.data) {
+      const json = await res.json().catch(() => null);
+      if (json?.success && Array.isArray(json.data)) {
         setCampaigns(json.data);
         if (json.data.length > 0) {
-          setSelectedCampaignId(json.data[0].id);
+          const desiredId = preferredCampaignId || selectedCampaignId;
+          const hasMatch = desiredId && json.data.some((c: any) => c.id === desiredId);
+          setSelectedCampaignId(hasMatch ? desiredId : json.data[0].id);
         }
       }
     } catch {
@@ -227,15 +232,18 @@ export default function KolHubPage() {
           twitterHandle,
         }),
       });
-      const json = await res.json();
-      if (json.success) {
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success) {
         setKolProfile(json.data);
+        if (typeof json.data?.followersCount === 'number') {
+          setFollowersCount(json.data.followersCount);
+        }
         alert('OK: Profil KOL & On-Chain Trust Passport (GoPlus + RPC) berhasil diperbarui!');
       } else {
-        alert(`Error: Gagal: ${json.error?.message || 'Error'}`);
+        alert(`Error: Gagal: ${formatApiErrorMessage(json?.error, `HTTP ${res.status}`)}`);
       }
     } catch (err) {
-      alert(`Notice: Error: ${(err as Error).message}`);
+      alert(`Notice: Error: ${formatApiErrorMessage(err, 'Network error')}`);
     } finally {
       setIsRegistering(false);
     }
@@ -337,8 +345,8 @@ export default function KolHubPage() {
           claimType,
         }),
       });
-      const json = await res.json();
-      if (json.success) {
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success) {
         if (isHold) {
           const bal = json.data?.onChainBalance ? ` (Saldo On-Chain: ${json.data.onChainBalance})` : '';
           setVerificationFeedback(`SALDO HODL TERVERIFIKASI ON-CHAIN! Dompet Anda memenuhi syarat pembagian reward Diamond Hands.${bal}`);
@@ -350,27 +358,28 @@ export default function KolHubPage() {
         if (json.data?.qualityAudit) {
           setAiAuditResult(json.data.qualityAudit);
         }
-        checkMerkleProof();
+        checkMerkleProof(selectedCampaignId);
       } else {
-        setVerificationFeedback(`Error: Verifikasi Ditolak: ${json.error?.message || 'Syarat kampanye belum terpenuhi'}`);
-        if (json.data?.qualityAudit) {
+        setVerificationFeedback(`Error: Verifikasi Ditolak: ${formatApiErrorMessage(json?.error, 'Syarat kampanye belum terpenuhi')}`);
+        if (json?.data?.qualityAudit) {
           setAiAuditResult(json.data.qualityAudit);
         }
       }
     } catch (err) {
-      setVerificationFeedback(`Notice: Error verifikasi: ${(err as Error).message}`);
+      setVerificationFeedback(`Notice: Error verifikasi: ${formatApiErrorMessage(err, 'Network error')}`);
     } finally {
       setIsVerifyingProof(false);
     }
   };
 
-  const checkMerkleProof = async () => {
+  const checkMerkleProof = async (overrideCampaignId?: string) => {
     if (!walletAddress) return;
     try {
-      const campaignParam = selectedCampaignId ? `&campaignId=${encodeURIComponent(selectedCampaignId)}` : '';
+      const targetId = overrideCampaignId ?? selectedCampaignId;
+      const campaignParam = targetId ? `&campaignId=${encodeURIComponent(targetId)}` : '';
       const res = await fetch(`/api/launchpad/bounty/claim?walletAddress=${walletAddress}${campaignParam}`);
-      const json = await res.json();
-      if (json.success && json.data) {
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success && json.data) {
         setMerkleProofData(json.data);
       }
     } catch {
@@ -400,12 +409,12 @@ export default function KolHubPage() {
           }),
         });
         const sponsorJson = await sponsorRes.json();
-        if (sponsorJson.success && sponsorJson.data) {
+        if (sponsorRes.ok && sponsorJson?.success && sponsorJson.data) {
           setClaimFeedback(
             `SIMULATION HARNESS: Paymaster EIP-191 sponsor signature valid (Sponsor: ${sponsorJson.data.sponsorAddress}). On-chain ERC-4337 bundler relay belum terhubung di jaringan ini.`
           );
         } else {
-          setClaimFeedback(`Error: Gagal sponsor paymaster: ${sponsorJson.error?.message || 'Error'}`);
+          setClaimFeedback(`Error: Gagal sponsor paymaster: ${formatApiErrorMessage(sponsorJson?.error, `HTTP ${sponsorRes.status}`)}`);
         }
         return;
       }
@@ -684,7 +693,7 @@ export default function KolHubPage() {
 
               <div>
                 <label className="text-muted" style={{ fontSize: '12px', display: 'block', marginBottom: '6px' }}>
-                  Jumlah Followers Terverifikasi
+                  Followers Referensi (Diverifikasi DB/OAuth saat Klaim)
                 </label>
                 <input
                   type="number"
@@ -1126,7 +1135,7 @@ export default function KolHubPage() {
                             onClick={() => {
                               setSelectedCampaignId(c.id);
                               setActiveTab('CLAIM');
-                              checkMerkleProof();
+                              checkMerkleProof(c.id);
                             }}
                             className="btn-primary"
                             style={{ padding: '6px 12px', fontSize: '12px' }}
@@ -1200,7 +1209,11 @@ export default function KolHubPage() {
                   </label>
                   <select
                     value={selectedCampaignId}
-                    onChange={(e) => setSelectedCampaignId(e.target.value)}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setSelectedCampaignId(nextId);
+                      checkMerkleProof(nextId);
+                    }}
                     className="input"
                   >
                     {campaigns.map((c) => (
@@ -1297,8 +1310,17 @@ export default function KolHubPage() {
                   marginTop: '16px',
                   padding: '12px',
                   borderRadius: '8px',
-                  backgroundColor: verificationFeedback.includes('TERVERIFIKASI') ? 'rgba(16,185,129,0.1)' : 'rgba(239,68,68,0.1)',
-                  border: `1px solid ${verificationFeedback.includes('TERVERIFIKASI') ? '#10B981' : '#EF4444'}`,
+                  backgroundColor:
+                    verificationFeedback.includes('TERVERIFIKASI') ||
+                    verificationFeedback.includes('STAKING VAULT AKTIF')
+                      ? 'rgba(16,185,129,0.1)'
+                      : 'rgba(239,68,68,0.1)',
+                  border: `1px solid ${
+                    verificationFeedback.includes('TERVERIFIKASI') ||
+                    verificationFeedback.includes('STAKING VAULT AKTIF')
+                      ? '#10B981'
+                      : '#EF4444'
+                  }`,
                   fontSize: '13px',
                 }}
               >

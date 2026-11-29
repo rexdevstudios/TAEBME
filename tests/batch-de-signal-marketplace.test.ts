@@ -88,7 +88,7 @@ describe('Phase DE: Copy-Trading / Signal Preset Marketplace (80/20 Rev-Share)',
     expect(okSub.ok).toBe(true);
     expect(okSub.split?.creatorCredits).toBe(80);
     expect(okSub.split?.platformCredits).toBe(20);
-    expect(await repo.getUserCreditBalance(follower)).toBe(1900);
+    expect(await repo.getUserCreditBalance(follower)).toBe(4900);
     expect(await repo.getUserCreditBalance(creator)).toBe(180);
   });
 });

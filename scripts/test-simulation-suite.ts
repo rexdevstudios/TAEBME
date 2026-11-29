@@ -1817,6 +1817,53 @@ async function runSimulationSuite() {
     'EIP-712 prepare generates fresh random 32-byte nonces, reorg-sweep uses Multi-RPC failover, and adversarial pentest covers all new blockchain endpoints'
   );
 
+  // -------------------------------------------------------------------------
+  // SCENARIO 67: Phase FY Monetary Security, Risk Gate & Batched SSOT Integration
+  // -------------------------------------------------------------------------
+  console.log('\n--- [SCENARIO 67: Phase FY Monetary Security, Risk Gate & Batched SSOT Integration] ---');
+  const { computeRequiredPlanWei: fyPlanWei } = await import('../packages/billing/high-margin-revenue');
+  const { validatePaymentChainForEnvironment: fyChainGuard } = await import('../packages/launchpad/evm-verifier');
+  const { resolveRiskGateSpotPriceUsd: fySpotUsd } = await import('../packages/trading/risk-gate');
+  const { validateOwnedWalletTransferPrompt: fyTransferGuard } = await import('../packages/agent/copilot-engine');
+  const { serializeTransparencyReportToCsv: fyCsv } = await import('../packages/shared/transparency-metrics');
+  const fyBtcPrice = await fySpotUsd({ symbol: 'BTCUSDT', skipLiveFetch: true });
+  const fyCsvOut = fyCsv({
+    network: 'Base Mainnet',
+    updatedAt: new Date().toISOString(),
+    fees: {
+      totalEstimatedVolumeUsd: 1000,
+      curveFeeUsd: 10,
+      dexPartnerFeeUsd: 2.5,
+      totalEstimatedFeesUsd: 12.5,
+      creatorShareUsd: 6.25,
+      protocolShareUsd: 6.25,
+      creatorSharePct: 50,
+      protocolSharePct: 50,
+      curveFeePctOfTotal: 80,
+      dexFeePctOfTotal: 20,
+    },
+    monthly: [],
+    recentProofs: [
+      {
+        name: 'FY Token',
+        ticker: 'FYT',
+        contractAddress: '0x1111111111111111111111111111111111111111',
+        chain: 'base-mainnet',
+        isGraduated: false,
+      },
+    ],
+  });
+  assert(
+    fyChainGuard('base-sepolia', 'production').ok === false &&
+      fyPlanWei('CREATOR', 0) > BigInt('10000000000000000') &&
+      fyBtcPrice === 90000 &&
+      fyTransferGuard('bridge 100 USDC to 0x9999999999999999999999999999999999999999', [
+        '0x1111111111111111111111111111111111111111',
+      ]).allowed === false &&
+      fyCsvOut.includes('FY Token ($FYT)'),
+    'Phase FY enforces production chain allowlist, real discounted wei floors, BTC spot Risk Gate valuation, extended transfer drain guard & transparency export parity'
+  );
+
   console.log('\n================================================================');
   console.log(`  🎉 SIMULATION SUITE COMPLETED: ${passed} PASSED, ${failed} FAILED`);
   console.log('================================================================\n');

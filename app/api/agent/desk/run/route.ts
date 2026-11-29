@@ -123,6 +123,22 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    const baseDeskCost = platformCfg?.deskCostCr ?? 5;
+    const precheckDeskCost = byokLlm ? Math.min(2, baseDeskCost) : baseDeskCost;
+    if (getDbPool() && auth.walletAddress && precheckDeskCost > 0) {
+      const currentBalance = await defaultBillingDbAdapter.getUserCreditBalance(auth.walletAddress).catch(() => 0);
+      if (currentBalance < precheckDeskCost) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: `INSUFFICIENT_CREDITS: 5-Agent Trading Desk requires ${precheckDeskCost} cr (available ${currentBalance} cr).`,
+            timestamp: new Date().toISOString(),
+          },
+          { status: 402 }
+        );
+      }
+    }
+
     const report = await runFiveAgentDeskCycle(
       {
         userId: auth.user.userId,
@@ -156,8 +172,7 @@ export async function POST(req: NextRequest) {
     );
 
     let remainingCredits: number | undefined;
-    const baseDeskCost = platformCfg?.deskCostCr ?? 5;
-    let deskCost = byokLlm ? Math.min(2, baseDeskCost) : baseDeskCost;
+    let deskCost = precheckDeskCost;
     try {
       if (getDbPool()) {
         await SubscriptionsEngine.deductMeteredCredits(
@@ -201,7 +216,7 @@ export async function POST(req: NextRequest) {
 
     const agentActionCards = buildAgentActionCards({
       skills: customAgent?.enabledSkills || ['SKILL_CEX_TRADE', 'SKILL_DEX_SWAP', 'SKILL_TOKEN_DEPLOY'],
-      symbol,
+      symbol: report.symbol || symbol,
       action,
       quantity,
       agentName: customAgent?.name,

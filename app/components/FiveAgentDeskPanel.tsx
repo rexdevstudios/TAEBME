@@ -5,7 +5,14 @@ import { Radar, Microscope, BrainCircuit, ShieldCheck, Zap, AlertTriangle, Arrow
 import { useAuth } from '../context/AuthContext';
 import { useLocale } from '../context/LocaleContext';
 import { STRATEGY_PROFILES, type StrategyProfileId } from '@packages/intelligence/dex-market-scanner';
+import { formatApiErrorMessage } from '@packages/launchpad/web3-provider';
 import { TokenSafetyBadgeCard } from './TokenSafetyBadgeCard';
+
+function safeHttpsUrl(raw?: string | null): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return /^https:\/\//i.test(trimmed) ? trimmed : null;
+}
 
 interface FiveAgentDeskPanelProps {
   isConnected: boolean;
@@ -54,7 +61,8 @@ export function FiveAgentDeskPanel({
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    fetch('/api/launchpad/tokens')
+    const controller = new AbortController();
+    fetch('/api/launchpad/tokens', { signal: controller.signal })
       .then((r) => r.json())
       .then((json) => {
         if (json.success && Array.isArray(json.data)) {
@@ -62,7 +70,22 @@ export function FiveAgentDeskPanel({
         }
       })
       .catch(() => {});
+    return () => controller.abort();
   }, []);
+
+  useEffect(() => {
+    if (defaultSymbol) setSymbol(defaultSymbol);
+  }, [defaultSymbol]);
+
+  useEffect(() => {
+    if (defaultAction) setAction(defaultAction);
+  }, [defaultAction]);
+
+  useEffect(() => {
+    if (typeof defaultQty === 'number' && Number.isFinite(defaultQty) && defaultQty > 0) {
+      setQuantity(defaultQty);
+    }
+  }, [defaultQty]);
 
   const handleSelectStrategy = (id: StrategyProfileId) => {
     setStrategyProfile(id);
@@ -104,15 +127,15 @@ export function FiveAgentDeskPanel({
             : {}),
         }),
       });
-      const json = await res.json();
-      if (!res.ok || !json.success) {
-        setError(`AI Trading Desk (${res.status}): ${json.error || 'Gagal menjalankan siklus analisis'}`);
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        setError(`AI Trading Desk (${res.status}): ${formatApiErrorMessage(json?.error, 'Gagal menjalankan siklus analisis')}`);
         return;
       }
       setReport(json.data);
       refreshSession().catch(() => {});
-    } catch (err: any) {
-      setError(`Koneksi gagal: ${err?.message || 'Unknown error'}`);
+    } catch (err: unknown) {
+      setError(`Koneksi gagal: ${formatApiErrorMessage(err, 'Unknown error')}`);
     } finally {
       setRunning(false);
     }
@@ -398,12 +421,16 @@ export function FiveAgentDeskPanel({
                   Live DEX Telemetry: ${report.dexSnapshot.symbol} ({report.dexSnapshot.source})
                 </span>
                 <div style={{ display: 'flex', gap: '8px' }}>
-                  <a href={report.dexSnapshot.pairUrl} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--color-accent-info)', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
-                    DexScreener <ExternalLink size={10} />
-                  </a>
-                  <a href={report.dexSnapshot.geckoTerminalUrl} target="_blank" rel="noopener noreferrer" style={{ color: '#A7F3D0', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
-                    GeckoTerminal <ExternalLink size={10} />
-                  </a>
+                  {safeHttpsUrl(report.dexSnapshot.pairUrl) && (
+                    <a href={safeHttpsUrl(report.dexSnapshot.pairUrl)!} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--color-accent-info)', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                      DexScreener <ExternalLink size={10} />
+                    </a>
+                  )}
+                  {safeHttpsUrl(report.dexSnapshot.geckoTerminalUrl) && (
+                    <a href={safeHttpsUrl(report.dexSnapshot.geckoTerminalUrl)!} target="_blank" rel="noopener noreferrer" style={{ color: '#A7F3D0', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                      GeckoTerminal <ExternalLink size={10} />
+                    </a>
+                  )}
                 </div>
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '6px', color: '#E2E8F0' }}>
@@ -481,13 +508,23 @@ export function FiveAgentDeskPanel({
                 <CheckCircle2 size={14} /> Open Approved Plan in Trading Terminal <ArrowRight size={14} />
               </a>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
-                <a
-                  href={`/trading?symbol=${encodeURIComponent(symbol)}&side=${encodeURIComponent(action)}&qty=${encodeURIComponent(String(quantity))}&mode=CEX_SINGLE_SHOT`}
-                  className="btn-secondary"
-                  style={{ fontSize: '11px', padding: '7px 10px', justifyContent: 'center', display: 'inline-flex', alignItems: 'center', gap: '5px', textDecoration: 'none' }}
-                >
-                  Execute via Binance CEX →
-                </a>
+                {targetSource !== 'CEX' && tokenAddress.trim() ? (
+                  <a
+                    href={`/trading?symbol=${encodeURIComponent(symbol)}&token=${encodeURIComponent(tokenAddress.trim())}&side=${encodeURIComponent(action)}&qty=${encodeURIComponent(String(quantity))}&mode=DEX_NON_CUSTODIAL`}
+                    className="btn-secondary"
+                    style={{ fontSize: '11px', padding: '7px 10px', justifyContent: 'center', display: 'inline-flex', alignItems: 'center', gap: '5px', textDecoration: 'none' }}
+                  >
+                    Execute DEX Swap via 0x →
+                  </a>
+                ) : (
+                  <a
+                    href={`/trading?symbol=${encodeURIComponent(symbol)}&side=${encodeURIComponent(action)}&qty=${encodeURIComponent(String(quantity))}&mode=CEX_SINGLE_SHOT`}
+                    className="btn-secondary"
+                    style={{ fontSize: '11px', padding: '7px 10px', justifyContent: 'center', display: 'inline-flex', alignItems: 'center', gap: '5px', textDecoration: 'none' }}
+                  >
+                    Execute via Binance CEX →
+                  </a>
+                )}
                 <a
                   href={`/launchpad?name=${encodeURIComponent(symbol.replace(/USDT|USD|WETH|ETH|\//gi, '') || symbol)}&symbol=${encodeURIComponent((symbol.replace(/USDT|USD|WETH|ETH|\//gi, '') || symbol).slice(0, 8))}`}
                   className="btn-secondary"

@@ -11,6 +11,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { requireActiveSession } from '@packages/auth/session';
+import { rateLimiter } from '@packages/auth/rate-limiter';
 import { defaultBillingDbAdapter, getDbPool } from '@packages/shared/db-pool';
 import {
   MARKETPLACE_CREATOR_SHARE_PCT,
@@ -93,6 +94,18 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         { success: false, error: isForbidden ? `FORBIDDEN: ${msg}` : `UNAUTHORIZED: ${msg}`, timestamp: new Date().toISOString() },
         { status: isForbidden ? 403 : 401 }
+      );
+    }
+
+    const rl = await rateLimiter.checkRateLimit(
+      `agent:marketplace:${session.walletAddress.toLowerCase()}`,
+      15,
+      60
+    );
+    if (!rl.allowed) {
+      return NextResponse.json(
+        { success: false, error: 'RATE_LIMITED: Too many marketplace actions. Please retry shortly.', timestamp: new Date().toISOString() },
+        { status: 429 }
       );
     }
 

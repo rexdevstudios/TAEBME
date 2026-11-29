@@ -10,6 +10,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { requireCapability } from '@packages/auth/session';
+import { rateLimiter } from '@packages/auth/rate-limiter';
 import { SubscriptionsEngine } from '@packages/billing/subscriptions-engine';
 import { defaultBillingDbAdapter, getDbPool } from '@packages/shared/db-pool';
 import {
@@ -37,12 +38,42 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const rl = await rateLimiter.checkRateLimit(
+      `launchpad:asset-studio:${auth.walletAddress.toLowerCase()}`,
+      15,
+      60
+    );
+    if (!rl.allowed) {
+      return NextResponse.json(
+        { success: false, error: 'RATE_LIMITED: Too many Asset Studio requests. Please retry shortly.', timestamp: new Date().toISOString() },
+        { status: 429 }
+      );
+    }
+
+    const platformCfg = await defaultBillingDbAdapter.getPlatformFeeAndRiskConfig().catch(() => null);
+    const studioCostCr = Math.max(1, Number(platformCfg?.studioCostCr ?? 1));
+
+    // Pre-execution credit balance gate (blocks free unlimited LLM/Seedream/IPFS abuse)
+    if (getDbPool() && auth?.walletAddress && studioCostCr > 0) {
+      const currentBalance = await defaultBillingDbAdapter.getUserCreditBalance(auth.walletAddress).catch(() => 0);
+      if (currentBalance < studioCostCr) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: `INSUFFICIENT_CREDITS: AI Asset Studio requires ${studioCostCr} cr (available ${currentBalance} cr).`,
+            timestamp: new Date().toISOString(),
+          },
+          { status: 402 }
+        );
+      }
+    }
+
     const burnStudioCredit = async (actionName: string): Promise<number | undefined> => {
       try {
         if (getDbPool() && auth?.walletAddress) {
           await SubscriptionsEngine.deductMeteredCredits(
             auth.walletAddress,
-            1,
+            studioCostCr,
             'AI_ASSET_STUDIO',
             `studio-${actionName}-${Date.now()}`,
             defaultBillingDbAdapter
@@ -71,7 +102,7 @@ export async function POST(req: NextRequest) {
       const remainingCredits = await burnStudioCredit('generate-identity');
       return NextResponse.json({
         success: true,
-        data: { ...result, creditsBurned: 1, remainingCredits },
+        data: { ...result, creditsBurned: studioCostCr, remainingCredits },
         timestamp: new Date().toISOString(),
       });
     }
@@ -111,7 +142,7 @@ export async function POST(req: NextRequest) {
             ipfsImageUrl: ipfs.imageUrl,
             ipfsMetadataUrl: ipfs.metadataUrl,
             uploadedToIpfs: ipfs.uploadedToIpfs,
-            creditsBurned: 1,
+            creditsBurned: studioCostCr,
             remainingCredits,
           },
           timestamp: new Date().toISOString(),

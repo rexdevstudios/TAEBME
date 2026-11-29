@@ -12,9 +12,11 @@ import { NextRequest, NextResponse } from 'next/server';
 import { ethers } from 'ethers';
 import { requireCapability } from '@packages/auth/session';
 import { rateLimiter } from '@packages/auth/rate-limiter';
-import { TradingRiskGate } from '@packages/trading/risk-gate';
+import { TradingRiskGate, resolveRiskGateSpotPriceUsd } from '@packages/trading/risk-gate';
 import { MevProtectionService } from '@packages/trading/mev-protection';
 import { simulateEvmTransactionPreflight } from '@packages/launchpad/evm-verifier';
+import { fetchOnChainTokenSecurity } from '@packages/intelligence/onchain-insider-guard';
+import { getAppEnvironment } from '@packages/shared/env-config';
 import { resolveDexSellAmountAtomic } from '@packages/launchpad/web3-provider';
 import { validateBinancePermissions } from '@packages/shared/types/domain';
 import {
@@ -25,6 +27,7 @@ import {
 import {
   getDbPool,
   saveTradeIntent,
+  getTradeIntentByIdempotencyKey,
   defaultKillSwitchDbAdapter,
   defaultBillingDbAdapter,
   defaultProviderKeyVaultAdapter,
@@ -132,15 +135,31 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const MAINNET_DEX_CHAIN_IDS = new Set([1, 10, 56, 137, 8453, 42161]);
+    const requestedChainId = Number(body?.chainId ?? 8453);
+    const isRealLiveExecution =
+      stage === 'LIVE' ||
+      (executionMode === 'CEX_SINGLE_SHOT' && body?.dispatchLive === true) ||
+      (executionMode === 'DEX_NON_CUSTODIAL' &&
+        getAppEnvironment() === 'production' &&
+        MAINNET_DEX_CHAIN_IDS.has(requestedChainId));
+    const riskGateStage: 'PAPER' | 'TESTNET' | 'LIVE' = isRealLiveExecution ? 'LIVE' : stage;
+
+    // Resolve server-side USD unit price so MARKET/DEX orders cannot bypass maxOrderValueUsd via `price || 1.0`
+    const riskEvalPriceUsd = await resolveRiskGateSpotPriceUsd({
+      symbol: executionMode === 'DEX_NON_CUSTODIAL' && side === 'BUY' ? 'ETHUSDT' : symbol,
+      providedPrice: price,
+    });
+
     const { status: gateStatus, decision } = TradingRiskGate.evaluateIntent(
       {
         userId: auth.user.userId,
-        stage,
+        stage: riskGateStage,
         symbol,
         side,
         type,
         quantity,
-        price,
+        price: riskEvalPriceUsd,
         maxSlippagePct,
         idempotencyKey,
       },
@@ -207,9 +226,36 @@ export async function POST(req: NextRequest) {
       }
       const chainId = Number(body?.chainId ?? 8453);
       const liquidityEth = typeof body?.liquidityEth === 'string' ? body.liquidityEth : '24';
+      let parsedLiquidityWei: bigint;
+      try {
+        parsedLiquidityWei = ethers.parseEther(liquidityEth);
+      } catch {
+        return NextResponse.json(
+          { success: false, error: 'INVALID_LIQUIDITY_ETH: liquidityEth must be a valid decimal ETH string', timestamp: new Date().toISOString() },
+          { status: 400 }
+        );
+      }
+
+      // Server-side GoPlus Honeypot & Anti-Insider Hard-Block (never rely on client-only safety card)
+      const tokenSec = await fetchOnChainTokenSecurity({
+        address: tokenAddress,
+        chainId,
+      }).catch(() => null);
+      if (tokenSec?.hardBlocked) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: `HONEYPOT_HARD_BLOCKED: ${tokenSec.summary || 'Token flagged as honeypot or extreme sell tax by GoPlus.'}`,
+            data: { tokenSecurity: tokenSec },
+            timestamp: new Date().toISOString(),
+          },
+          { status: 422 }
+        );
+      }
+
       const quote = MevProtectionService.evaluateGraduationSlippage(
         tokenAddress,
-        ethers.parseEther(liquidityEth),
+        parsedLiquidityWei,
         chainId
       );
       const verification = MevProtectionService.verifyMevProtection(quote);
@@ -418,8 +464,32 @@ export async function POST(req: NextRequest) {
 
         let exchangeOrderId: string | undefined;
         let finalStatus: 'APPROVED' | 'SUBMITTED' = 'APPROVED';
+        let tradeIntentId = '';
 
         if (body?.dispatchLive === true) {
+          const existingBybitIntent = await getTradeIntentByIdempotencyKey(idempotencyKey).catch(() => null);
+          if (
+            existingBybitIntent &&
+            (existingBybitIntent.status === 'EXECUTED' || existingBybitIntent.status === 'APPROVED')
+          ) {
+            return NextResponse.json({
+              success: true,
+              data: {
+                tradeIntentId: existingBybitIntent.id,
+                executionMode,
+                venue: 'BYBIT',
+                venueRouting,
+                status: existingBybitIntent.status === 'EXECUTED' ? 'SUBMITTED' : 'APPROVED',
+                credentialId: resolvedBybit.keyId,
+                credentialLabel: resolvedBybit.label,
+                credentialEnvironment: bybitEnv,
+                deduplicated: true,
+                decision,
+              },
+              timestamp: new Date().toISOString(),
+            });
+          }
+
           const permCheck = await verifyBybitCredentialLive({
             apiKey,
             secretKey,
@@ -457,6 +527,20 @@ export async function POST(req: NextRequest) {
             );
           }
 
+          // Reserve intent before external dispatch to keep idempotency atomic across retries
+          tradeIntentId = await saveTradeIntent({
+            userId: auth.user.userId,
+            stage,
+            symbol,
+            side,
+            type,
+            quantity,
+            price,
+            idempotencyKey,
+            status: 'PENDING_RISK',
+            riskDecisionReason: `RESERVING_LIVE_BYBIT:${decision.reason}`,
+          });
+
           const orderRes = await submitBybitSpotOrder({
             apiKey,
             secretKey,
@@ -469,6 +553,18 @@ export async function POST(req: NextRequest) {
             orderLinkId: idempotencyKey,
           });
           if (!orderRes.submitted) {
+            await saveTradeIntent({
+              userId: auth.user.userId,
+              stage,
+              symbol,
+              side,
+              type,
+              quantity,
+              price,
+              idempotencyKey,
+              status: 'REJECTED',
+              riskDecisionReason: `BYBIT_ORDER_REJECTED: ${orderRes.error || 'Order submission failed'}`,
+            }).catch(() => {});
             return NextResponse.json(
               {
                 success: false,
@@ -480,20 +576,32 @@ export async function POST(req: NextRequest) {
           }
           exchangeOrderId = orderRes.orderId;
           finalStatus = 'SUBMITTED';
+          tradeIntentId = await saveTradeIntent({
+            userId: auth.user.userId,
+            stage,
+            symbol,
+            side,
+            type,
+            quantity,
+            price,
+            idempotencyKey,
+            status: 'EXECUTED',
+            riskDecisionReason: `${decision.reason} [bybitOrderId=${exchangeOrderId || 'submitted'}]`,
+          }).catch(() => tradeIntentId);
+        } else {
+          tradeIntentId = await saveTradeIntent({
+            userId: auth.user.userId,
+            stage,
+            symbol,
+            side,
+            type,
+            quantity,
+            price,
+            idempotencyKey,
+            status: 'APPROVED',
+            riskDecisionReason: decision.reason,
+          });
         }
-
-        const tradeIntentId = await saveTradeIntent({
-          userId: auth.user.userId,
-          stage,
-          symbol,
-          side,
-          type,
-          quantity,
-          price,
-          idempotencyKey,
-          status: 'APPROVED',
-          riskDecisionReason: decision.reason,
-        });
 
         await notifyUserWebhookBestEffort({
           resolveWebhookUrl: resolveUserWebhookUrl,

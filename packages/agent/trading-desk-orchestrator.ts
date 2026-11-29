@@ -34,7 +34,7 @@ import {
   type OnChainTokenSecurityReport,
 } from '../intelligence/onchain-insider-guard';
 import { AgentProposalEngine, type AgentProposalRecord, type ProposalDbAdapter } from './proposal-engine';
-import { TradingRiskGate } from '../trading/risk-gate';
+import { TradingRiskGate, resolveRiskGateSpotPriceUsd } from '../trading/risk-gate';
 import { MevProtectionService } from '../trading/mev-protection';
 import type { OrderSide, RiskDecision } from '../shared/types/domain';
 
@@ -269,7 +269,7 @@ export async function runFiveAgentDeskCycle(
     {
       agentId: 'five-agent-desk-brain',
       userId: input.userId,
-      targetSymbol: input.symbol,
+      targetSymbol: resolvedSymbol,
       action: input.action,
       suggestedQty: input.quantity,
       intelligenceSignal: signal,
@@ -277,11 +277,11 @@ export async function runFiveAgentDeskCycle(
     deps.proposalDb
   );
   const llmAdvisory = await (deps.generateAdvisory ?? generateMarketAdvisoryNote)(signal, {
-    symbol: input.symbol,
+    symbol: resolvedSymbol,
     action: input.action,
     suggestedQty: input.quantity,
   });
-  const brainSummary = `Proposal ${proposal.id.slice(0, 8)} sized (${input.action} ${input.quantity} ${input.symbol}) · LLM: ${llmAdvisory.provider}`;
+  const brainSummary = `Proposal ${proposal.id.slice(0, 8)} sized (${input.action} ${input.quantity} ${resolvedSymbol}) · LLM: ${llmAdvisory.provider}`;
   agents.push({
     agent: 'BRAIN',
     role: 'Sizes entries & LLM advisory',
@@ -295,19 +295,25 @@ export async function runFiveAgentDeskCycle(
   // AGENT 4: RISK — Immutable Rules (TradingRiskGate + KillSwitch + MEV Guard)
   // -------------------------------------------------------------------------
   const s4 = performance.now();
-  const [activeKillSwitches, userEntitlement] = await Promise.all([
+  const [activeKillSwitches, userEntitlement, riskSpotPriceUsd] = await Promise.all([
     deps.getActiveKillSwitches(),
     deps.getUserEntitlement(input.userId),
+    resolveRiskGateSpotPriceUsd({
+      symbol: resolvedSymbol,
+      hintPriceUsd: dexSnapshot?.priceUsd,
+      skipLiveFetch: Boolean(deps.fetchMacroSignal), // Keep offline unit-test runs fast & deterministic
+    }),
   ]);
   const stage = input.mode === 'PAPER' ? 'PAPER' : 'LIVE';
   const { decision: riskDecision } = TradingRiskGate.evaluateIntent(
     {
       userId: input.userId,
       stage,
-      symbol: input.symbol,
+      symbol: resolvedSymbol,
       side: input.action,
       type: 'MARKET',
       quantity: input.quantity,
+      price: riskSpotPriceUsd,
       maxSlippagePct: input.maxSlippagePct ?? 1.0,
       idempotencyKey,
     },
@@ -381,7 +387,7 @@ export async function runFiveAgentDeskCycle(
     };
   }
 
-  const handoffUrl = `/trading?symbol=${encodeURIComponent(resolvedSymbol)}&side=${input.action}&qty=${input.quantity}&proposalId=${encodeURIComponent(proposal.id)}${input.tokenAddress ? `&token=${encodeURIComponent(input.tokenAddress)}` : ''}`;
+  const handoffUrl = `/trading?symbol=${encodeURIComponent(resolvedSymbol)}&side=${input.action}&qty=${input.quantity}&proposalId=${encodeURIComponent(proposal.id)}${input.tokenAddress ? `&token=${encodeURIComponent(input.tokenAddress)}&mode=DEX_NON_CUSTODIAL${input.chainId ? `&chainId=${encodeURIComponent(String(input.chainId))}` : ''}` : ''}`;
 
   if (input.mode === 'PAPER') {
     const tradeIntentId = await deps.saveTradeIntent({

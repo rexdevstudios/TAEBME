@@ -718,7 +718,7 @@ export class PostgresBillingDbAdapter implements BillingDbAdapter {
         const plan = await this.getUserPlan(userId).catch(() => 'FREE' as PlanId);
         const defaultCredits: Record<PlanId, number> = {
           FREE: 100,
-          CREATOR: 2000,
+          CREATOR: 5000,
           TRADER: 5000,
           AGENT: 15000,
         };
@@ -804,6 +804,104 @@ export class PostgresBillingDbAdapter implements BillingDbAdapter {
     ];
   }
 
+  private inMemoryLedgerRefs: Set<string> = new Set();
+
+  /**
+   * Executes an atomic, row-locked Read-Modify-Write transaction on `plans WHERE id = 'FREE'`.
+   * Prevents TOCTOU concurrent double-spend and lost JSONB updates across serverless invocations.
+   * Gracefully supports mock Pool objects without `.connect()` in unit tests.
+   */
+  private async withPlansFeaturesLock<T = any>(
+    pool: Pool,
+    fn: (
+      queryFn: (sql: string, params?: unknown[]) => Promise<{ rows: any[]; rowCount?: number | null }>,
+      currentFeatures: Record<string, any>
+    ) => Promise<{ patch?: Record<string, any>; result: any }>
+  ): Promise<T> {
+    const parseFeat = (raw: unknown): Record<string, any> => {
+      if (!raw) return {};
+      if (typeof raw === 'string') {
+        try {
+          return JSON.parse(raw);
+        } catch {
+          return {};
+        }
+      }
+      return typeof raw === 'object' ? (raw as Record<string, any>) : {};
+    };
+
+    if (typeof (pool as any).connect === 'function') {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query(
+          `INSERT INTO plans (id, name, base_price_cents, monthly_credits, features)
+           VALUES ('FREE', 'FREE Tier', 0, 100, '{}'::jsonb)
+           ON CONFLICT (id) DO NOTHING`
+        );
+        const lockRes = await client.query(`SELECT features FROM plans WHERE id = 'FREE' FOR UPDATE`);
+        const currentFeatures = lockRes.rows.length > 0 ? parseFeat(lockRes.rows[0].features) : {};
+        const boundQuery = (sql: string, params?: unknown[]) => client.query(sql, params as any[]);
+        const { patch, result } = await fn(boundQuery, currentFeatures);
+        if (patch && Object.keys(patch).length > 0) {
+          await client.query(
+            `UPDATE plans SET features = COALESCE(features, '{}'::jsonb) || $1::jsonb WHERE id = 'FREE'`,
+            [JSON.stringify(patch)]
+          );
+        }
+        await client.query('COMMIT');
+        return result;
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+      } finally {
+        client.release();
+      }
+    }
+
+    // Unit-test mock pool fallback (no `.connect()`)
+    const res = await pool.query(`SELECT features FROM plans WHERE id = 'FREE' LIMIT 1`);
+    const currentFeatures = res.rows.length > 0 ? parseFeat(res.rows[0].features) : {};
+    const boundQuery = (sql: string, params?: unknown[]) => pool.query(sql, params as any[]);
+    const { patch, result } = await fn(boundQuery, currentFeatures);
+    if (patch && Object.keys(patch).length > 0) {
+      await pool.query(
+        `INSERT INTO plans (id, name, base_price_cents, monthly_credits, features)
+         VALUES ('FREE', 'FREE Tier', 0, 100, $1::jsonb)
+         ON CONFLICT (id) DO UPDATE SET
+           features = COALESCE(plans.features, '{}'::jsonb) || $1::jsonb`,
+        [JSON.stringify(patch)]
+      );
+    }
+    return result;
+  }
+
+  async hasLedgerReference(userId: string, referenceId: string): Promise<boolean> {
+    const cleanRef = String(referenceId || '').trim();
+    if (!cleanRef) return false;
+    const memKey = `${userId.trim().toLowerCase()}:${cleanRef}`;
+    if (this.inMemoryLedgerRefs.has(memKey)) return true;
+
+    const deps = this.resolveDeps();
+    const pool = deps?.getDbPool() || null;
+    if (pool && deps) {
+      try {
+        const validUserId = await deps.ensureUserEntity(pool, userId);
+        const res = await pool.query(
+          `SELECT 1 FROM ledger_entries WHERE user_id = $1::uuid AND reference_id = $2 LIMIT 1`,
+          [validUserId, cleanRef]
+        );
+        if (res.rows.length > 0) {
+          this.inMemoryLedgerRefs.add(memKey);
+          return true;
+        }
+      } catch {
+        // Fail open only for read check; caller may still enforce idempotency
+      }
+    }
+    return false;
+  }
+
   async recordLedgerEntry(entry: {
     userId: string;
     amount: number;
@@ -815,6 +913,9 @@ export class PostgresBillingDbAdapter implements BillingDbAdapter {
     const sub = this.inMemorySubscriptions.get(entry.userId);
     if (sub) {
       sub.credits = Math.max(0, (sub.credits ?? 0) + entry.amount);
+    }
+    if (entry.referenceId) {
+      this.inMemoryLedgerRefs.add(`${entry.userId.trim().toLowerCase()}:${entry.referenceId.trim()}`);
     }
     const deps = this.resolveDeps();
     const pool = deps?.getDbPool() || null;
@@ -844,7 +945,7 @@ export class PostgresBillingDbAdapter implements BillingDbAdapter {
   async updateUserSubscription(userId: string, planId: PlanId, stripeSubId?: string): Promise<void> {
     const planCredits: Record<PlanId, number> = {
       FREE: 100,
-      CREATOR: 2000,
+      CREATOR: 5000,
       TRADER: 5000,
       AGENT: 15000,
     };
@@ -865,6 +966,12 @@ export class PostgresBillingDbAdapter implements BillingDbAdapter {
            VALUES ($1, $2, $3, $4, '{}'::jsonb)
            ON CONFLICT (id) DO NOTHING`,
           [planId, `${planId} Tier`, priceCents[planId] ?? 0, planCredits[planId] ?? 100]
+        );
+        // Supersede previous ACTIVE subscriptions so each user has at most 1 ACTIVE row
+        await pool.query(
+          `UPDATE subscriptions SET status = 'SUPERSEDED', updated_at = NOW()
+           WHERE user_id = $1 AND status = 'ACTIVE'`,
+          [validUserId]
         );
         await pool.query(
           `INSERT INTO subscriptions (
@@ -920,14 +1027,7 @@ export class PostgresBillingDbAdapter implements BillingDbAdapter {
     const pool = this.resolveDeps()?.getDbPool() || null;
 
     if (pool) {
-      try {
-        const res = await pool.query(`SELECT features FROM plans WHERE id = 'FREE' LIMIT 1`);
-        const feat =
-          res.rows.length > 0
-            ? typeof res.rows[0].features === 'string'
-              ? JSON.parse(res.rows[0].features)
-              : res.rows[0].features || {}
-            : {};
+      return await this.withPlansFeaturesLock(pool, async (_q, feat) => {
         const existingBoosts: FeaturedBoostRecord[] = Array.isArray(feat.featuredBoosts)
           ? feat.featuredBoosts
           : [];
@@ -937,33 +1037,27 @@ export class PostgresBillingDbAdapter implements BillingDbAdapter {
 
         if (redeemedTxs.some((t) => String(t).toLowerCase() === normTx)) {
           return {
-            ok: false,
-            replay: true,
-            activeBoosts: filterActiveFeaturedBoosts(existingBoosts),
+            result: {
+              ok: false,
+              replay: true,
+              activeBoosts: filterActiveFeaturedBoosts(existingBoosts),
+            },
           };
         }
 
         const nextBoosts = filterActiveFeaturedBoosts([record, ...existingBoosts]);
         const nextRedeemed = [normTx, ...redeemedTxs].slice(0, 500);
-        const patch = JSON.stringify({
-          featuredBoosts: nextBoosts,
-          redeemedBoostTxHashes: nextRedeemed,
-        });
-
-        await pool.query(
-          `INSERT INTO plans (id, name, base_price_cents, monthly_credits, features)
-           VALUES ('FREE', 'FREE Tier', 0, 100, $1::jsonb)
-           ON CONFLICT (id) DO UPDATE SET
-             features = COALESCE(plans.features, '{}'::jsonb) || $1::jsonb`,
-          [patch]
-        );
-
         this.inMemoryFeaturedBoosts = nextBoosts;
         this.inMemoryRedeemedBoostTxHashes.add(normTx);
-        return { ok: true, activeBoosts: nextBoosts };
-      } catch (err: any) {
-        console.warn('[PostgresBillingDbAdapter] recordFeaturedBoost warning:', err?.message);
-      }
+
+        return {
+          patch: {
+            featuredBoosts: nextBoosts,
+            redeemedBoostTxHashes: nextRedeemed,
+          },
+          result: { ok: true, activeBoosts: nextBoosts },
+        };
+      });
     }
 
     if (this.inMemoryRedeemedBoostTxHashes.has(normTx)) {
@@ -1043,42 +1137,118 @@ export class PostgresBillingDbAdapter implements BillingDbAdapter {
     preset?: SignalPresetListing;
     split?: { totalCredits: number; creatorCredits: number; platformCredits: number };
   }> {
+    const normSub = subscriberWallet.trim().toLowerCase();
+    const deps = this.resolveDeps();
+    const pool = deps?.getDbPool() || null;
+
+    if (pool && deps) {
+      // Ensure user entities exist before locking the plans row so nested queries stay inside transaction cleanly
+      const validSubscriberId = await deps.ensureUserEntity(pool, subscriberWallet);
+      return await this.withPlansFeaturesLock(pool, async (q, feat) => {
+        const presets: SignalPresetListing[] = Array.isArray(feat.signalMarketplacePresets)
+          ? (feat.signalMarketplacePresets as SignalPresetListing[])
+          : [...this.inMemoryMarketplacePresets];
+        const target = presets.find((p) => p.id === presetId);
+        if (!target) {
+          return { result: { ok: false, error: 'PRESET_NOT_FOUND: Strategy preset does not exist.' } };
+        }
+        if (target.creatorWallet.toLowerCase() === normSub) {
+          return { result: { ok: false, error: 'SELF_SUBSCRIBE_FORBIDDEN: You cannot subscribe to your own preset.' } };
+        }
+
+        const subKey = `${normSub}:${target.id}`;
+        const dupRes = await q(
+          `SELECT 1 FROM ledger_entries
+           WHERE user_id = $1::uuid
+             AND type = 'MARKETPLACE_PRESET_SUBSCRIBE'
+             AND reference_id LIKE $2
+           LIMIT 1`,
+          [validSubscriberId, `mkt-sub:${target.id}:%`]
+        );
+        if (dupRes.rows.length > 0 || this.inMemoryMarketplaceSubscriptions.has(subKey)) {
+          this.inMemoryMarketplaceSubscriptions.add(subKey);
+          return {
+            result: {
+              ok: true,
+              alreadySubscribed: true,
+              preset: target,
+              split: { totalCredits: 0, creatorCredits: 0, platformCredits: 0 },
+            },
+          };
+        }
+
+        const balRes = await q(
+          `SELECT COALESCE(SUM(amount), 0)::float AS bal FROM ledger_entries WHERE user_id = $1::uuid AND currency = 'CREDITS'`,
+          [validSubscriberId]
+        );
+        const balance = Number(balRes.rows[0]?.bal ?? 0);
+        if (balance < target.priceCredits) {
+          return {
+            result: {
+              ok: false,
+              error: `INSUFFICIENT_CREDITS: Required ${target.priceCredits} cr, available ${balance} cr.`,
+            },
+          };
+        }
+
+        const split = computeMarketplaceSplit(target.priceCredits);
+        const refId = `mkt-sub:${target.id}:${validSubscriberId}`;
+        await q(
+          `INSERT INTO ledger_entries (id, user_id, amount, currency, type, reference_id, description, created_at)
+           VALUES ($1, $2::uuid, $3, 'CREDITS', 'MARKETPLACE_PRESET_SUBSCRIBE', $4, $5, NOW())`,
+          [
+            crypto.randomUUID(),
+            validSubscriberId,
+            -split.totalCredits,
+            refId,
+            `Subscribed to preset "${target.title}" (${split.totalCredits} cr)`,
+          ]
+        );
+
+        if (split.creatorCredits > 0) {
+          const validCreatorId = await deps.ensureUserEntity(pool, target.creatorWallet);
+          await q(
+            `INSERT INTO ledger_entries (id, user_id, amount, currency, type, reference_id, description, created_at)
+             VALUES ($1, $2::uuid, $3, 'CREDITS', 'MARKETPLACE_CREATOR_REVENUE', $4, $5, NOW())`,
+            [
+              crypto.randomUUID(),
+              validCreatorId,
+              split.creatorCredits,
+              `${refId}:creator`,
+              `80% Creator revenue share for preset "${target.title}"`,
+            ]
+          );
+        }
+
+        const updatedList = presets.map((p) =>
+          p.id === target.id ? { ...p, subscribersCount: (p.subscribersCount || 0) + 1 } : p
+        );
+        this.inMemoryMarketplaceSubscriptions.add(subKey);
+        this.inMemoryMarketplacePresets = updatedList;
+
+        return {
+          patch: { signalMarketplacePresets: updatedList },
+          result: {
+            ok: true,
+            preset: updatedList.find((p) => p.id === target.id) || target,
+            split,
+          },
+        };
+      });
+    }
+
+    // In-memory unit test path (no Postgres pool)
     const presets = await this.getMarketplacePresets();
     const target = presets.find((p) => p.id === presetId);
     if (!target) {
       return { ok: false, error: 'PRESET_NOT_FOUND: Strategy preset does not exist.' };
     }
-    if (target.creatorWallet.toLowerCase() === subscriberWallet.toLowerCase()) {
+    if (target.creatorWallet.toLowerCase() === normSub) {
       return { ok: false, error: 'SELF_SUBSCRIBE_FORBIDDEN: You cannot subscribe to your own preset.' };
     }
 
-    // Phase EZ: Idempotent anti-double-charge check (in-memory + indexed Neon ledger_entries)
-    const subKey = `${subscriberWallet.trim().toLowerCase()}:${target.id}`;
-    let alreadySubscribed = this.inMemoryMarketplaceSubscriptions.has(subKey);
-    if (!alreadySubscribed) {
-      const deps = this.resolveDeps();
-      const pool = deps?.getDbPool() || null;
-      if (pool && deps) {
-        try {
-          const validUserId = await deps.ensureUserEntity(pool, subscriberWallet);
-          const dupRes = await pool.query(
-            `SELECT 1 FROM ledger_entries
-             WHERE user_id = $1::uuid
-               AND type = 'MARKETPLACE_PRESET_SUBSCRIBE'
-               AND reference_id LIKE $2
-             LIMIT 1`,
-            [validUserId, `mkt-sub:${target.id}:%`]
-          );
-          if (dupRes.rows.length > 0) {
-            alreadySubscribed = true;
-            this.inMemoryMarketplaceSubscriptions.add(subKey);
-          }
-        } catch {
-          // Non-blocking idempotency fallback
-        }
-      }
-    }
-    if (alreadySubscribed) {
+    const subKey = `${normSub}:${target.id}`;
+    if (this.inMemoryMarketplaceSubscriptions.has(subKey)) {
       return {
         ok: true,
         alreadySubscribed: true,
@@ -1122,18 +1292,6 @@ export class PostgresBillingDbAdapter implements BillingDbAdapter {
     const updatedList = presets.map((p) =>
       p.id === target.id ? { ...p, subscribersCount: (p.subscribersCount || 0) + 1 } : p
     );
-    const pool = this.resolveDeps()?.getDbPool() || null;
-    if (pool) {
-      try {
-        const patch = JSON.stringify({ signalMarketplacePresets: updatedList });
-        await pool.query(
-          `UPDATE plans SET features = COALESCE(features, '{}'::jsonb) || $1::jsonb WHERE id = 'FREE'`,
-          [patch]
-        );
-      } catch (err: any) {
-        console.warn('[PostgresBillingDbAdapter] subscribeMarketplacePreset warning:', err?.message);
-      }
-    }
     this.inMemoryMarketplacePresets = updatedList;
 
     return {
@@ -1219,31 +1377,103 @@ export class PostgresBillingDbAdapter implements BillingDbAdapter {
   }> {
     const normWallet = params.walletAddress.trim().toLowerCase();
     const normTx = params.txHash.trim().toLowerCase();
+    const deps = this.resolveDeps();
+    const pool = deps?.getDbPool() || null;
 
-    const pool = this.resolveDeps()?.getDbPool() || null;
-    let existing: GenesisSbtMintRecord[] = [...this.inMemoryGenesisSbtRecords];
-    let redeemedTxs: string[] = Array.from(this.inMemoryGenesisTxHashes);
+    if (pool && deps) {
+      const mintOutcome = await this.withPlansFeaturesLock(pool, async (_q, feat) => {
+        const existing: GenesisSbtMintRecord[] = Array.isArray(feat.genesisSbtMints)
+          ? (feat.genesisSbtMints as GenesisSbtMintRecord[])
+          : [];
+        const redeemedTxs: string[] = Array.isArray(feat.genesisSbtTxHashes)
+          ? (feat.genesisSbtTxHashes as string[])
+          : [];
 
-    if (pool) {
-      try {
-        const res = await pool.query(`SELECT features FROM plans WHERE id = 'FREE' LIMIT 1`);
-        if (res.rows.length > 0) {
-          const feat =
-            typeof res.rows[0].features === 'string'
-              ? JSON.parse(res.rows[0].features)
-              : res.rows[0].features || {};
-          if (Array.isArray(feat.genesisSbtMints)) {
-            existing = feat.genesisSbtMints as GenesisSbtMintRecord[];
-          }
-          if (Array.isArray(feat.genesisSbtTxHashes)) {
-            redeemedTxs = feat.genesisSbtTxHashes as string[];
-          }
+        if (existing.some((r) => r.walletAddress.trim().toLowerCase() === normWallet)) {
+          return {
+            result: {
+              ok: false,
+              code: 'ALREADY_MINTED' as const,
+              error: 'ALREADY_MINTED: This wallet has already claimed its Genesis Pioneer SBT.',
+            },
+          };
         }
-      } catch (err: any) {
-        console.warn('[PostgresBillingDbAdapter] recordGenesisSbtMint load warning:', err?.message);
+        if (redeemedTxs.some((t) => String(t).toLowerCase() === normTx)) {
+          return {
+            result: {
+              ok: false,
+              code: 'REPLAY_TX_HASH' as const,
+              error: 'REPLAY_TX_HASH: This transaction hash has already been redeemed.',
+            },
+          };
+        }
+        if (existing.length >= GENESIS_SBT_SUPPLY_CAP) {
+          return {
+            result: {
+              ok: false,
+              code: 'SUPPLY_EXHAUSTED' as const,
+              error: 'SUPPLY_EXHAUSTED: All 10,000 Genesis Pioneer SBTs have been minted.',
+            },
+          };
+        }
+
+        const pass: GenesisSbtMintRecord = {
+          serialNumber: existing.length + 1,
+          walletAddress: params.walletAddress.trim(),
+          txHash: params.txHash.trim(),
+          chain: params.chain,
+          referredBy: params.referredBy,
+          mintedAt: new Date().toISOString(),
+        };
+        const nextRecords = [...existing, pass];
+        const nextTxs = [normTx, ...redeemedTxs].slice(0, 12000);
+        this.inMemoryGenesisSbtRecords = nextRecords;
+        this.inMemoryGenesisTxHashes.add(normTx);
+
+        return {
+          patch: {
+            genesisSbtMints: nextRecords,
+            genesisSbtTxHashes: nextTxs,
+          },
+          result: {
+            ok: true,
+            pass,
+            totalMinted: nextRecords.length,
+            leaderboard: computeGenesisReferralLeaderboard(nextRecords, 10),
+          },
+        };
+      });
+
+      if (!mintOutcome.ok || !mintOutcome.pass) {
+        return mintOutcome;
       }
+
+      const pass = mintOutcome.pass;
+      await this.recordLedgerEntry({
+        userId: pass.walletAddress,
+        amount: GENESIS_SBT_WELCOME_CREDITS,
+        currency: 'CREDITS',
+        type: 'GENESIS_SBT_WELCOME_BONUS',
+        referenceId: `genesis-sbt:${pass.serialNumber}`,
+        description: `Genesis Pioneer SBT #${pass.serialNumber} welcome bonus (+${GENESIS_SBT_WELCOME_CREDITS} cr)`,
+      });
+
+      if (pass.referredBy) {
+        await this.recordLedgerEntry({
+          userId: pass.referredBy,
+          amount: GENESIS_SBT_REFERRAL_BONUS_CREDITS,
+          currency: 'CREDITS',
+          type: 'GENESIS_SBT_REFERRAL_BONUS',
+          referenceId: `genesis-ref:${pass.serialNumber}`,
+          description: `Genesis Pioneer referral bonus for inviting #${pass.serialNumber} (+${GENESIS_SBT_REFERRAL_BONUS_CREDITS} cr)`,
+        });
+      }
+      return mintOutcome;
     }
 
+    // In-memory unit test fallback
+    const existing = [...this.inMemoryGenesisSbtRecords];
+    const redeemedTxs = Array.from(this.inMemoryGenesisTxHashes);
     if (existing.some((r) => r.walletAddress.trim().toLowerCase() === normWallet)) {
       return {
         ok: false,
@@ -1275,26 +1505,6 @@ export class PostgresBillingDbAdapter implements BillingDbAdapter {
       mintedAt: new Date().toISOString(),
     };
     const nextRecords = [...existing, pass];
-    const nextTxs = [normTx, ...redeemedTxs].slice(0, 12000);
-
-    if (pool) {
-      try {
-        const patch = JSON.stringify({
-          genesisSbtMints: nextRecords,
-          genesisSbtTxHashes: nextTxs,
-        });
-        await pool.query(
-          `INSERT INTO plans (id, name, base_price_cents, monthly_credits, features)
-           VALUES ('FREE', 'FREE Tier', 0, 100, $1::jsonb)
-           ON CONFLICT (id) DO UPDATE SET
-             features = COALESCE(plans.features, '{}'::jsonb) || $1::jsonb`,
-          [patch]
-        );
-      } catch (err: any) {
-        console.warn('[PostgresBillingDbAdapter] recordGenesisSbtMint save warning:', err?.message);
-      }
-    }
-
     this.inMemoryGenesisSbtRecords = nextRecords;
     this.inMemoryGenesisTxHashes.add(normTx);
 
@@ -1306,7 +1516,6 @@ export class PostgresBillingDbAdapter implements BillingDbAdapter {
       referenceId: `genesis-sbt:${pass.serialNumber}`,
       description: `Genesis Pioneer SBT #${pass.serialNumber} welcome bonus (+${GENESIS_SBT_WELCOME_CREDITS} cr)`,
     });
-
     if (pass.referredBy) {
       await this.recordLedgerEntry({
         userId: pass.referredBy,
@@ -1386,39 +1595,100 @@ export class PostgresBillingDbAdapter implements BillingDbAdapter {
   }> {
     const normWallet = params.walletAddress.trim().toLowerCase();
     const normRef = params.paymentRef.trim().toLowerCase();
-    const pool = this.resolveDeps()?.getDbPool() || null;
+    const deps = this.resolveDeps();
+    const pool = deps?.getDbPool() || null;
 
-    let existing: PropChallengeRecord[] = [...this.inMemoryPropChallenges];
-    let redeemedTxs: string[] = Array.from(this.inMemoryPropTxHashes);
+    if (pool && deps) {
+      const validUserId = await deps.ensureUserEntity(pool, params.walletAddress);
+      return await this.withPlansFeaturesLock(pool, async (q, feat) => {
+        const existing: PropChallengeRecord[] = Array.isArray(feat.propChallenges) ? feat.propChallenges : [];
+        const redeemedTxs: string[] = Array.isArray(feat.propTxHashes) ? feat.propTxHashes : [];
 
-    if (pool) {
-      try {
-        const res = await pool.query(`SELECT features FROM plans WHERE id = 'FREE' LIMIT 1`);
-        if (res.rows.length > 0) {
-          const feat =
-            typeof res.rows[0].features === 'string'
-              ? JSON.parse(res.rows[0].features)
-              : res.rows[0].features || {};
-          if (Array.isArray(feat.propChallenges)) existing = feat.propChallenges;
-          if (Array.isArray(feat.propTxHashes)) redeemedTxs = feat.propTxHashes;
+        if (existing.some((r) => r.walletAddress.trim().toLowerCase() === normWallet && r.status === 'ACTIVE')) {
+          return {
+            result: {
+              ok: false,
+              code: 'ACTIVE_CHALLENGE_EXISTS' as const,
+              error: 'ACTIVE_CHALLENGE_EXISTS: You already have an active Prop Challenge.',
+            },
+          };
         }
-      } catch (err: any) {
-        console.warn('[PostgresBillingDbAdapter] startPropChallenge load warning:', err?.message);
-      }
+        if (params.paymentMode === 'ETH' && redeemedTxs.some((t) => String(t).toLowerCase() === normRef)) {
+          return {
+            result: {
+              ok: false,
+              code: 'REPLAY_TX_HASH' as const,
+              error: 'REPLAY_TX_HASH: This transaction hash was already used to start a challenge.',
+            },
+          };
+        }
+        if (params.paymentMode === 'CREDITS') {
+          const balRes = await q(
+            `SELECT COALESCE(SUM(amount), 0)::float AS bal FROM ledger_entries WHERE user_id = $1::uuid AND currency = 'CREDITS'`,
+            [validUserId]
+          );
+          const balance = Number(balRes.rows[0]?.bal ?? 0);
+          if (balance < PROP_CHALLENGE_RULES.entryFeeCredits) {
+            return {
+              result: {
+                ok: false,
+                code: 'INSUFFICIENT_CREDITS' as const,
+                error: `INSUFFICIENT_CREDITS: Required ${PROP_CHALLENGE_RULES.entryFeeCredits} cr, available ${balance} cr.`,
+              },
+            };
+          }
+          await q(
+            `INSERT INTO ledger_entries (id, user_id, amount, currency, type, reference_id, description, created_at)
+             VALUES ($1, $2::uuid, $3, 'CREDITS', 'PROP_CHALLENGE_ENTRY', $4, $5, NOW())`,
+            [
+              crypto.randomUUID(),
+              validUserId,
+              -PROP_CHALLENGE_RULES.entryFeeCredits,
+              params.paymentRef,
+              `Web3 Proof-of-Skill Prop Challenge entry (${PROP_CHALLENGE_RULES.entryFeeCredits} cr)`,
+            ]
+          );
+        }
+
+        const nowMs = Date.now();
+        const challenge: PropChallengeRecord = {
+          id: `prop-${crypto.randomUUID().slice(0, 12)}`,
+          walletAddress: params.walletAddress.trim(),
+          status: 'ACTIVE',
+          paymentMode: params.paymentMode,
+          paymentRef: params.paymentRef.trim(),
+          startingEquityUsd: PROP_CHALLENGE_RULES.startingEquityUsd,
+          currentEquityUsd: PROP_CHALLENGE_RULES.startingEquityUsd,
+          pnlPct: 0,
+          maxDrawdownPct: 0,
+          worstDailyLossPct: 0,
+          tradingDaysCount: 0,
+          startedAt: new Date(nowMs).toISOString(),
+          expiresAt: new Date(nowMs + PROP_CHALLENGE_RULES.maxDurationDays * 86_400_000).toISOString(),
+        };
+
+        const nextRecords = [challenge, ...existing].slice(0, 500);
+        const nextTxs = params.paymentMode === 'ETH' ? [normRef, ...redeemedTxs].slice(0, 500) : redeemedTxs;
+        this.inMemoryPropChallenges = nextRecords;
+        if (params.paymentMode === 'ETH') this.inMemoryPropTxHashes.add(normRef);
+
+        return {
+          patch: { propChallenges: nextRecords, propTxHashes: nextTxs },
+          result: { ok: true, challenge },
+        };
+      });
     }
 
-    if (
-      existing.some(
-        (r) => r.walletAddress.trim().toLowerCase() === normWallet && r.status === 'ACTIVE'
-      )
-    ) {
+    // In-memory unit test fallback
+    const existing = [...this.inMemoryPropChallenges];
+    const redeemedTxs = Array.from(this.inMemoryPropTxHashes);
+    if (existing.some((r) => r.walletAddress.trim().toLowerCase() === normWallet && r.status === 'ACTIVE')) {
       return {
         ok: false,
         code: 'ACTIVE_CHALLENGE_EXISTS',
         error: 'ACTIVE_CHALLENGE_EXISTS: You already have an active Prop Challenge.',
       };
     }
-
     if (params.paymentMode === 'ETH' && redeemedTxs.some((t) => String(t).toLowerCase() === normRef)) {
       return {
         ok: false,
@@ -1426,7 +1696,6 @@ export class PostgresBillingDbAdapter implements BillingDbAdapter {
         error: 'REPLAY_TX_HASH: This transaction hash was already used to start a challenge.',
       };
     }
-
     if (params.paymentMode === 'CREDITS') {
       const balance = await this.getUserCreditBalance(params.walletAddress);
       if (balance < PROP_CHALLENGE_RULES.entryFeeCredits) {
@@ -1462,29 +1731,7 @@ export class PostgresBillingDbAdapter implements BillingDbAdapter {
       startedAt: new Date(nowMs).toISOString(),
       expiresAt: new Date(nowMs + PROP_CHALLENGE_RULES.maxDurationDays * 86_400_000).toISOString(),
     };
-
     const nextRecords = [challenge, ...existing].slice(0, 500);
-    const nextTxs =
-      params.paymentMode === 'ETH' ? [normRef, ...redeemedTxs].slice(0, 500) : redeemedTxs;
-
-    if (pool) {
-      try {
-        const patch = JSON.stringify({
-          propChallenges: nextRecords,
-          propTxHashes: nextTxs,
-        });
-        await pool.query(
-          `INSERT INTO plans (id, name, base_price_cents, monthly_credits, features)
-           VALUES ('FREE', 'FREE Tier', 0, 100, $1::jsonb)
-           ON CONFLICT (id) DO UPDATE SET
-             features = COALESCE(plans.features, '{}'::jsonb) || $1::jsonb`,
-          [patch]
-        );
-      } catch (err: any) {
-        console.warn('[PostgresBillingDbAdapter] startPropChallenge save warning:', err?.message);
-      }
-    }
-
     this.inMemoryPropChallenges = nextRecords;
     if (params.paymentMode === 'ETH') this.inMemoryPropTxHashes.add(normRef);
     return { ok: true, challenge };
@@ -1496,31 +1743,66 @@ export class PostgresBillingDbAdapter implements BillingDbAdapter {
     nowMs: number = Date.now()
   ): Promise<{ ok: boolean; error?: string; challenge?: PropChallengeRecord }> {
     const normWallet = walletAddress.trim().toLowerCase();
-    const pool = this.resolveDeps()?.getDbPool() || null;
-    let existing: PropChallengeRecord[] = [...this.inMemoryPropChallenges];
+    const deps = this.resolveDeps();
+    const pool = deps?.getDbPool() || null;
 
-    if (pool) {
-      try {
-        const res = await pool.query(`SELECT features FROM plans WHERE id = 'FREE' LIMIT 1`);
-        if (res.rows.length > 0) {
-          const feat =
-            typeof res.rows[0].features === 'string'
-              ? JSON.parse(res.rows[0].features)
-              : res.rows[0].features || {};
-          if (Array.isArray(feat.propChallenges)) existing = feat.propChallenges;
+    if (pool && deps) {
+      const validUserId = await deps.ensureUserEntity(pool, walletAddress);
+      return await this.withPlansFeaturesLock(pool, async (q, feat) => {
+        const existing: PropChallengeRecord[] = Array.isArray(feat.propChallenges) ? feat.propChallenges : [];
+        const idx = existing.findIndex(
+          (r) => r.walletAddress.trim().toLowerCase() === normWallet && r.status === 'ACTIVE'
+        );
+        if (idx < 0) {
+          return { result: { ok: false, error: 'NO_ACTIVE_CHALLENGE' } };
         }
-      } catch (err: any) {
-        console.warn('[PostgresBillingDbAdapter] evaluatePropChallenge load warning:', err?.message);
-      }
+        const current = existing[idx];
+        const outcome = evaluatePropChallengeMetrics({
+          startingEquityUsd: current.startingEquityUsd,
+          trades,
+          expiresAt: current.expiresAt,
+          nowMs,
+        });
+        const updated: PropChallengeRecord = {
+          ...current,
+          ...outcome,
+          evaluatedAt: new Date(nowMs).toISOString(),
+        };
+        const nextRecords = [...existing];
+        nextRecords[idx] = updated;
+        this.inMemoryPropChallenges = nextRecords;
+
+        if (updated.status === 'PASSED') {
+          const passRef = `prop-pass:${updated.id}`;
+          await q(
+            `INSERT INTO ledger_entries (id, user_id, amount, currency, type, reference_id, description, created_at)
+             SELECT $1, $2::uuid, $3, 'CREDITS', 'PROP_CHALLENGE_PASS_REWARD', $4, $5, NOW()
+             WHERE NOT EXISTS (SELECT 1 FROM ledger_entries WHERE user_id = $2::uuid AND reference_id = $4)`,
+            [
+              crypto.randomUUID(),
+              validUserId,
+              PROP_CHALLENGE_RULES.passRewardCredits,
+              passRef,
+              `Verified Trader Prop Challenge passed (+${PROP_CHALLENGE_RULES.passRewardCredits} cr)`,
+            ]
+          );
+        }
+
+        return {
+          patch: { propChallenges: nextRecords },
+          result: { ok: true, challenge: updated },
+        };
+      });
     }
 
+    // In-memory unit test fallback
+    const existing = [...this.inMemoryPropChallenges];
     const idx = existing.findIndex(
       (r) => r.walletAddress.trim().toLowerCase() === normWallet && r.status === 'ACTIVE'
     );
     if (idx < 0) {
       return { ok: false, error: 'NO_ACTIVE_CHALLENGE' };
     }
-
     const current = existing[idx];
     const outcome = evaluatePropChallengeMetrics({
       startingEquityUsd: current.startingEquityUsd,
@@ -1528,27 +1810,13 @@ export class PostgresBillingDbAdapter implements BillingDbAdapter {
       expiresAt: current.expiresAt,
       nowMs,
     });
-
     const updated: PropChallengeRecord = {
       ...current,
       ...outcome,
       evaluatedAt: new Date(nowMs).toISOString(),
     };
-
     const nextRecords = [...existing];
     nextRecords[idx] = updated;
-
-    if (pool) {
-      try {
-        const patch = JSON.stringify({ propChallenges: nextRecords });
-        await pool.query(
-          `UPDATE plans SET features = COALESCE(features, '{}'::jsonb) || $1::jsonb WHERE id = 'FREE'`,
-          [patch]
-        );
-      } catch (err: any) {
-        console.warn('[PostgresBillingDbAdapter] evaluatePropChallenge save warning:', err?.message);
-      }
-    }
     this.inMemoryPropChallenges = nextRecords;
 
     if (updated.status === 'PASSED') {
@@ -1561,7 +1829,6 @@ export class PostgresBillingDbAdapter implements BillingDbAdapter {
         description: `Verified Trader Prop Challenge passed (+${PROP_CHALLENGE_RULES.passRewardCredits} cr)`,
       });
     }
-
     return { ok: true, challenge: updated };
   }
 
@@ -1653,31 +1920,49 @@ export class PostgresBillingDbAdapter implements BillingDbAdapter {
     txHash: string;
     purpose: string;
     walletAddress: string;
-  }): Promise<{ ok: boolean; code?: 'GLOBAL_REPLAY_TX_HASH'; error?: string }> {
+  }): Promise<{ ok: boolean; code?: 'GLOBAL_REPLAY_TX_HASH' | 'PAYMENT_REGISTRY_UNAVAILABLE'; error?: string }> {
     const normTx = String(params.txHash || '').trim().toLowerCase();
     if (!normTx) return { ok: true };
 
     const pool = this.resolveDeps()?.getDbPool() || null;
-    let existing: string[] = Array.from(this.inMemoryGlobalRedeemedTxHashes);
 
     if (pool) {
       try {
-        const res = await pool.query(`SELECT features FROM plans WHERE id = 'FREE' LIMIT 1`);
-        if (res.rows.length > 0) {
-          const feat =
-            typeof res.rows[0].features === 'string'
-              ? JSON.parse(res.rows[0].features)
-              : res.rows[0].features || {};
-          if (Array.isArray(feat.globalRedeemedTxHashes)) {
-            existing = feat.globalRedeemedTxHashes as string[];
+        return await this.withPlansFeaturesLock(pool, async (_q, feat) => {
+          const existing: string[] = Array.isArray(feat.globalRedeemedTxHashes)
+            ? (feat.globalRedeemedTxHashes as string[])
+            : [];
+
+          if (existing.some((h) => String(h).toLowerCase() === normTx)) {
+            this.inMemoryGlobalRedeemedTxHashes.add(normTx);
+            return {
+              result: {
+                ok: false,
+                code: 'GLOBAL_REPLAY_TX_HASH' as const,
+                error: `GLOBAL_REPLAY_TX_HASH: This transaction hash has already been redeemed (${params.purpose}).`,
+              },
+            };
           }
-        }
+
+          const next = [normTx, ...existing].slice(0, 20000);
+          this.inMemoryGlobalRedeemedTxHashes.add(normTx);
+          return {
+            patch: { globalRedeemedTxHashes: next },
+            result: { ok: true },
+          };
+        });
       } catch (err: any) {
-        console.warn('[PostgresBillingDbAdapter] redeemGlobalPaymentTxHash load warning:', err?.message);
+        // FAIL CLOSED: never permit txHash redemption if anti-replay persistence fails
+        console.error('[PostgresBillingDbAdapter] redeemGlobalPaymentTxHash FAIL-CLOSED:', err?.message);
+        return {
+          ok: false,
+          code: 'PAYMENT_REGISTRY_UNAVAILABLE',
+          error: 'PAYMENT_REGISTRY_UNAVAILABLE: Could not atomically verify payment txHash anti-replay registry. Please retry.',
+        };
       }
     }
 
-    if (existing.some((h) => String(h).toLowerCase() === normTx) || this.inMemoryGlobalRedeemedTxHashes.has(normTx)) {
+    if (this.inMemoryGlobalRedeemedTxHashes.has(normTx)) {
       return {
         ok: false,
         code: 'GLOBAL_REPLAY_TX_HASH',
@@ -1685,27 +1970,36 @@ export class PostgresBillingDbAdapter implements BillingDbAdapter {
       };
     }
 
-    const next = [normTx, ...existing].slice(0, 20000);
-    if (pool) {
-      try {
-        const patch = JSON.stringify({ globalRedeemedTxHashes: next });
-        await pool.query(
-          `INSERT INTO plans (id, name, base_price_cents, monthly_credits, features)
-           VALUES ('FREE', 'FREE Tier', 0, 100, $1::jsonb)
-           ON CONFLICT (id) DO UPDATE SET
-             features = COALESCE(plans.features, '{}'::jsonb) || $1::jsonb`,
-          [patch]
-        );
-      } catch (err: any) {
-        console.warn('[PostgresBillingDbAdapter] redeemGlobalPaymentTxHash save warning:', err?.message);
-      }
-    }
-
     this.inMemoryGlobalRedeemedTxHashes.add(normTx);
     return { ok: true };
   }
 
-  async createAuditLog(_actorId: string, _action: string, _entityId?: string, _reason?: string): Promise<void> {
-    // Audit log
+  async createAuditLog(actorId: string, action: string, entityId?: string, reason?: string): Promise<void> {
+    const deps = this.resolveDeps();
+    const pool = deps?.getDbPool() || null;
+    if (!pool || !deps) return;
+    try {
+      const validActorId = await deps.ensureUserEntity(pool, actorId);
+      const validEntityId =
+        entityId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(entityId)
+          ? entityId
+          : null;
+      await pool.query(
+        `INSERT INTO audit_logs (id, actor_id, action, entity_id, payload_after, created_at)
+         VALUES ($1, $2::uuid, $3, $4::uuid, $5::jsonb, NOW())`,
+        [
+          crypto.randomUUID(),
+          validActorId,
+          action,
+          validEntityId,
+          JSON.stringify({
+            entityRef: entityId ?? null,
+            reason: reason ?? null,
+          }),
+        ]
+      );
+    } catch (err: any) {
+      console.warn('[PostgresBillingDbAdapter] createAuditLog warning:', err?.message);
+    }
   }
 }

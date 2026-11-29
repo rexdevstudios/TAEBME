@@ -39,17 +39,19 @@ export function OwnedWalletsAllowlistPanel({ isConnected }: OwnedWalletsAllowlis
   const [notice, setNotice] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
-  const loadWallets = useCallback(async (includeBalances = false) => {
+  const loadWallets = useCallback(async (includeBalances = false, signal?: AbortSignal) => {
     if (!isConnected) return;
     if (includeBalances) setCheckingBalances(true);
     else setLoading(true);
     try {
       const url = includeBalances ? '/api/user/owned-wallets?includeBalances=1' : '/api/user/owned-wallets';
-      const res = await fetch(url, { credentials: 'same-origin' });
+      const res = await fetch(url, { credentials: 'same-origin', signal });
       const json = await res.json().catch(() => ({}));
       if (res.ok && json?.success && Array.isArray(json.data?.wallets)) {
         setWallets(json.data.wallets);
       }
+    } catch {
+      // ignore aborted/transient fetch error
     } finally {
       setLoading(false);
       setCheckingBalances(false);
@@ -57,7 +59,9 @@ export function OwnedWalletsAllowlistPanel({ isConnected }: OwnedWalletsAllowlis
   }, [isConnected]);
 
   useEffect(() => {
-    void loadWallets();
+    const controller = new AbortController();
+    void loadWallets(false, controller.signal);
+    return () => controller.abort();
   }, [loadWallets]);
 
   const handleRequestChallenge = async () => {

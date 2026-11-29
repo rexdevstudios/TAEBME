@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Check, Copy, Cpu, RefreshCw, Send, ShieldCheck, Terminal } from 'lucide-react';
 import {
   BINANCE_AGENTIC_SUPPORTED_CHAINS,
@@ -8,6 +8,7 @@ import {
   validateBinanceAgenticGuardrail,
   type BinanceAgenticChain,
 } from '@packages/agent/binance-agentic-bridge';
+import { formatApiErrorMessage } from '@packages/launchpad/web3-provider';
 import { useLocale } from '../context/LocaleContext';
 
 interface BankrVaultKeyOption {
@@ -48,6 +49,7 @@ export function MultiRailAgentExecutionPanel({ isConnected }: { isConnected: boo
   const [targetSymbol, setTargetSymbol] = useState<string>('USDC');
   const [amountUsd, setAmountUsd] = useState<number>(25);
   const [copiedCmd, setCopiedCmd] = useState(false);
+  const guardrailHydratedRef = useRef(false);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -67,15 +69,33 @@ export function MultiRailAgentExecutionPanel({ isConnected }: { isConnected: boo
       } catch {
         // ignore storage parse error
       }
+      guardrailHydratedRef.current = true;
     }
   }, []);
+
+  useEffect(() => {
+    if (!guardrailHydratedRef.current || typeof window === 'undefined') return;
+    const check = validateBinanceAgenticGuardrail({
+      allowedChains,
+      maxSingleTxUsd,
+      dailySpendCapUsd,
+      requireGoPlusPreCheck: requireGoPlus,
+    });
+    if (check.ok && check.sanitized) {
+      window.localStorage.setItem(GUARDRAIL_STORAGE_KEY, JSON.stringify(check.sanitized));
+    }
+  }, [allowedChains, maxSingleTxUsd, dailySpendCapUsd, requireGoPlus]);
 
   useEffect(() => {
     if (!isConnected) {
       setBankrKeys([]);
       return;
     }
-    fetch('/api/user/provider-keys?provider=BANKR', { credentials: 'same-origin' })
+    const controller = new AbortController();
+    fetch('/api/user/provider-keys?provider=BANKR', {
+      credentials: 'same-origin',
+      signal: controller.signal,
+    })
       .then((r) => r.json())
       .then((json) => {
         if (json?.success && Array.isArray(json?.data?.keys)) {
@@ -83,6 +103,7 @@ export function MultiRailAgentExecutionPanel({ isConnected }: { isConnected: boo
         }
       })
       .catch(() => {});
+    return () => controller.abort();
   }, [isConnected]);
 
   const handleBankrSubmit = async (e: React.FormEvent) => {
@@ -103,18 +124,18 @@ export function MultiRailAgentExecutionPanel({ isConnected }: { isConnected: boo
           providerKeyId: selectedKeyId,
         }),
       });
-      const json = await res.json();
-      if (!res.ok || !json.success) {
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
         setJobResult(json?.data || null);
-        setBankrFeedback(`Notice: ${json?.error || `HTTP ${res.status}`}`);
+        setBankrFeedback(`Notice: ${formatApiErrorMessage(json?.error, `HTTP ${res.status}`)}`);
         return;
       }
       setJobResult(json.data);
       setBankrFeedback(
         `OK: ${json.data?.jobId ? `Job ${json.data.jobId} submitted (${json.data.status}).` : 'Bankr Agent prompt accepted.'}`
       );
-    } catch (err: any) {
-      setBankrFeedback(`Notice: ${err?.message || 'Network error'}`);
+    } catch (err: unknown) {
+      setBankrFeedback(`Notice: ${formatApiErrorMessage(err, 'Network error')}`);
     } finally {
       setSubmitting(false);
     }
@@ -132,15 +153,15 @@ export function MultiRailAgentExecutionPanel({ isConnected }: { isConnected: boo
       const res = await fetch(`/api/agent/bankr-prompt?${qs.toString()}`, {
         credentials: 'same-origin',
       });
-      const json = await res.json();
-      if (!res.ok || !json.success) {
-        setBankrFeedback(`Notice: ${json?.error || `HTTP ${res.status}`}`);
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        setBankrFeedback(`Notice: ${formatApiErrorMessage(json?.error, `HTTP ${res.status}`)}`);
         return;
       }
       setJobResult(json.data);
       setBankrFeedback(`OK: Job ${json.data.jobId} status: ${json.data.status}`);
-    } catch (err: any) {
-      setBankrFeedback(`Notice: ${err?.message || 'Poll failed'}`);
+    } catch (err: unknown) {
+      setBankrFeedback(`Notice: ${formatApiErrorMessage(err, 'Poll failed')}`);
     } finally {
       setPolling(false);
     }
@@ -237,11 +258,14 @@ export function MultiRailAgentExecutionPanel({ isConnected }: { isConnected: boo
               <option value="PLATFORM_DEFAULT">
                 {tr('Platform Default (if configured)', 'Default Platform (jika tersedia)')}
               </option>
-              {bankrKeys.map((k) => (
-                <option key={k.id} value={k.id}>
-                  {k.label} ({k.maskedKey})
-                </option>
-              ))}
+              {bankrKeys.map((k) => {
+                const isFrozen = Boolean(k.quotaStatus && k.quotaStatus !== 'ACTIVE');
+                return (
+                  <option key={k.id} value={k.id}>
+                    {k.label} ({k.maskedKey}){isFrozen ? ` · [LOCKED: ${k.quotaStatus}]` : ''}
+                  </option>
+                );
+              })}
             </select>
           </div>
 

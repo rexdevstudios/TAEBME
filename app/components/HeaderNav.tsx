@@ -46,10 +46,12 @@ export default function HeaderNav() {
   const [isSwitchingChain, setIsSwitchingChain] = React.useState(false);
   const [theme, setTheme] = React.useState<'dark' | 'light'>('dark');
   const [sidebarPinned, setSidebarPinned] = React.useState<boolean>(false);
+  const [mountedHost, setMountedHost] = React.useState<string>('');
   const { locale, setLocale, t, tr } = useLocale();
 
   React.useEffect(() => {
     if (typeof window === 'undefined') return;
+    setMountedHost(window.location.hostname);
     const saved = window.localStorage.getItem('poolnet_theme');
     const initial: 'dark' | 'light' = saved === 'light' ? 'light' : 'dark';
     setTheme(initial);
@@ -82,10 +84,7 @@ export default function HeaderNav() {
 
   const normChainHex = (chainId || '').toLowerCase();
   const isKnownChain = CHAIN_OPTIONS.some((c) => c.hex === normChainHex);
-  const defaultHexForHost =
-    typeof window !== 'undefined' && window.location.hostname === 'testnet.pndigi.site'
-      ? '0x14a34'
-      : '0x2105';
+  const defaultHexForHost = mountedHost === 'testnet.pndigi.site' ? '0x14a34' : '0x2105';
   const selectedChainHex = normChainHex ? normChainHex : defaultHexForHost;
 
   const truncatedAddress = walletAddress

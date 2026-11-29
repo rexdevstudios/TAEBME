@@ -1,6 +1,6 @@
 ﻿'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { useAuth } from '../context/AuthContext';
 import { useLocale } from '../context/LocaleContext';
@@ -411,10 +411,15 @@ export default function TradingPage() {
   const [selectedBybitKeyId, setSelectedBybitKeyId] = useState<string>('DEFAULT');
   const [orderSide, setOrderSide] = useState<'BUY' | 'SELL'>('BUY');
   const [orderType, setOrderType] = useState<'MARKET' | 'LIMIT'>('MARKET');
+  const [orderLimitPrice, setOrderLimitPrice] = useState<string>('');
   const [orderQty, setOrderQty] = useState<number>(0.1);
   const [orderSlippagePct, setOrderSlippagePct] = useState<number>(1.5);
   const [linkedTokenAddress, setLinkedTokenAddress] = useState<string | null>(null);
+  const [linkedPartnerSlug, setLinkedPartnerSlug] = useState<string | null>(null);
+  const [linkedRefWallet, setLinkedRefWallet] = useState<string | null>(null);
   const [linkedProposalId, setLinkedProposalId] = useState<string | null>(null);
+  const chartAbortRef = useRef<AbortController | null>(null);
+  const venueChosenRef = useRef<boolean>(false);
   const [linkedAgentHandoff, setLinkedAgentHandoff] = useState<{
     agent: SubAgentId | null;
     rail: ExecutionRailId | null;
@@ -449,14 +454,17 @@ export default function TradingPage() {
   const syncDexTokenSelection = (nextAddress: string | null, nextChainId: number) => {
     setLinkedTokenAddress(nextAddress);
     setDexSwapPayload(null);
+    setDexPreflight(null);
+    setConfirmLikelyRevertOverride(false);
     setDexTxHash(null);
+    setProposalStatus('PENDING');
     if (nextAddress && /^0x[a-fA-F0-9]{40}$/.test(nextAddress)) {
       fetch(
         `/api/trading/mev-quote?tokenAddress=${encodeURIComponent(nextAddress)}&chainId=${encodeURIComponent(String(nextChainId))}`
       )
-        .then((r) => r.json())
+        .then((r) => (r.ok ? r.json() : null))
         .then((json) => {
-          if (json.success && json.data) {
+          if (json?.success && json.data) {
             setMevQuote({
               isSafe: Boolean(json.data.isSafe),
               maxSlippageBps: json.data.maxSlippageBps,
@@ -479,8 +487,13 @@ export default function TradingPage() {
     if (parsed.side) setOrderSide(parsed.side);
     if (parsed.qty) setOrderQty(parsed.qty);
     if (parsed.mode) setExecutionMode(parsed.mode);
-    if (parsed.chainId) setDexChainId(parsed.chainId);
+    if (parsed.chainId) {
+      setDexChainManuallyChosen(true);
+      setDexChainId(parsed.chainId);
+    }
     if (parsed.proposalId) setLinkedProposalId(parsed.proposalId);
+    if (parsed.partnerSlug) setLinkedPartnerSlug(parsed.partnerSlug);
+    if (parsed.refWallet) setLinkedRefWallet(parsed.refWallet);
     if (parsed.agent || parsed.rail || parsed.chainId) {
       setLinkedAgentHandoff({
         agent: parsed.agent,
@@ -495,8 +508,28 @@ export default function TradingPage() {
   }, []);
 
   const fetchMarketData = async () => {
+    chartAbortRef.current?.abort();
+    const controller = new AbortController();
+    chartAbortRef.current = controller;
     try {
-      const res = await fetch(`/api/market/chart?symbol=${symbol}&interval=${interval}`);
+      const qs = new URLSearchParams({ symbol, interval });
+      if (executionMode === 'DEX_NON_CUSTODIAL' && linkedTokenAddress && /^0x[a-fA-F0-9]{40}$/.test(linkedTokenAddress)) {
+        const netSlug =
+          dexChainId === 1
+            ? 'ethereum'
+            : dexChainId === 10
+              ? 'optimism'
+              : dexChainId === 56
+                ? 'bsc'
+                : dexChainId === 137
+                  ? 'polygon'
+                  : dexChainId === 42161
+                    ? 'arbitrum'
+                    : 'base';
+        qs.set('address', linkedTokenAddress);
+        qs.set('chain', netSlug);
+      }
+      const res = await fetch(`/api/market/chart?${qs.toString()}`, { signal: controller.signal });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = await res.json();
 
@@ -509,11 +542,14 @@ export default function TradingPage() {
         setTradingAnalysis(json.data.tradingAnalysis || null);
         setError(null);
       }
-    } catch (err) {
+    } catch (err: any) {
+      if (err?.name === 'AbortError') return;
       console.warn('[Trading UI] API fetch error (using fallback state):', (err as Error).message);
       setError('Live connection retrying... using cached visualization state');
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) {
+        setLoading(false);
+      }
     }
   };
 
@@ -522,15 +558,16 @@ export default function TradingPage() {
       setCexActiveCounts(null);
       return;
     }
+    const controller = new AbortController();
     let cancelled = false;
-    fetch('/api/user/vault-summary', { credentials: 'same-origin' })
-      .then((r) => r.json())
+    fetch('/api/user/vault-summary', { credentials: 'same-origin', signal: controller.signal })
+      .then((r) => (r.ok ? r.json() : null))
       .then((json) => {
         if (cancelled || !json?.success || !json.data?.vaults) return;
         const binanceActive = Number(json.data.vaults.binance?.active ?? 0);
         const bybitActive = Number(json.data.vaults.bybit?.active ?? 0);
         setCexActiveCounts({ binance: binanceActive, bybit: bybitActive });
-        if (!venueManuallyChosen && binanceActive === 0 && bybitActive > 0) {
+        if (!venueChosenRef.current && binanceActive === 0 && bybitActive > 0) {
           setCexVenue('BYBIT');
         }
       })
@@ -539,8 +576,9 @@ export default function TradingPage() {
       });
     return () => {
       cancelled = true;
+      controller.abort();
     };
-  }, [isConnected, venueManuallyChosen]);
+  }, [isConnected]);
 
   useEffect(() => {
     setLoading(true);
@@ -560,8 +598,9 @@ export default function TradingPage() {
     return () => {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisibilityChange);
+      chartAbortRef.current?.abort();
     };
-  }, [symbol, interval]);
+  }, [symbol, interval, executionMode, linkedTokenAddress, dexChainId]);
 
   // Hydrate Virtual Paper Balance per-wallet from localStorage (Phase EK)
   useEffect(() => {
@@ -628,13 +667,25 @@ export default function TradingPage() {
   };
 
   const handleApproveProposal = async () => {
+    if (isSubmitting) return;
     if (!isConnected) {
       setActionFeedback('Auth: SIWE Session Required: Please connect your wallet to approve trade intents.');
       return;
     }
 
+    const parsedLimit = orderType === 'LIMIT' ? Number(orderLimitPrice) : undefined;
+    if (orderType === 'LIMIT' && (!parsedLimit || !Number.isFinite(parsedLimit) || parsedLimit <= 0)) {
+      setActionFeedback('Notice: Masukkan Limit Price (> 0 USD) sebelum menyetujui order LIMIT.');
+      return;
+    }
+
     const effectiveQty = orderQty > 0 ? orderQty : 0.1;
-    const currentSpotPrice = candles.length > 0 ? candles[candles.length - 1].close : 100;
+    const currentSpotPrice =
+      orderType === 'LIMIT' && parsedLimit
+        ? parsedLimit
+        : candles.length > 0
+          ? candles[candles.length - 1].close
+          : 100;
     const estimatedPaperNotional = Math.round(effectiveQty * currentSpotPrice * 100) / 100;
 
     if (executionMode === 'PAPER') {
@@ -654,6 +705,7 @@ export default function TradingPage() {
     try {
       const parsedChainId = chainId ? parseInt(chainId, 16) || 8453 : 8453;
       const stage = executionMode === 'PAPER' || symbol.includes('/') ? 'PAPER' : 'TESTNET';
+      const idempotencyKey = `ui-${executionMode.toLowerCase()}-${symbol.replace(/[^a-zA-Z0-9]/g, '')}-${orderSide}-${effectiveQty}-${Date.now()}`;
       const res = await fetch('/api/trading/execute', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -663,10 +715,14 @@ export default function TradingPage() {
           symbol,
           side: orderSide,
           type: orderType,
-          quantity: orderQty > 0 ? orderQty : 0.1,
-          maxSlippagePct: orderSlippagePct > 0 ? orderSlippagePct : 1.5,
+          quantity: effectiveQty,
+          ...(orderType === 'LIMIT' && parsedLimit ? { price: parsedLimit } : {}),
+          maxSlippagePct: orderSlippagePct > 0 ? Math.min(3.0, orderSlippagePct) : 1.5,
+          idempotencyKey,
           tokenAddress: linkedTokenAddress || getDefaultDexTokenForChain(dexChainId).address,
           chainId: executionMode === 'DEX_NON_CUSTODIAL' ? dexChainId : parsedChainId,
+          ...(linkedPartnerSlug ? { partnerSlug: linkedPartnerSlug } : {}),
+          ...(linkedRefWallet ? { refWallet: linkedRefWallet } : {}),
           ...(executionMode === 'CEX_SINGLE_SHOT'
             ? {
                 venue: cexVenue,
@@ -742,11 +798,13 @@ export default function TradingPage() {
   const handleRejectProposal = () => {
     setProposalStatus('REJECTED');
     setDexSwapPayload(null);
+    setDexPreflight(null);
+    setConfirmLikelyRevertOverride(false);
     setActionFeedback('Proposal REJECTED by user.');
   };
 
   const handleApproveZeroXErc20 = async () => {
-    if (!dexSwapPayload?.allowanceTarget) return;
+    if (dexApprovingErc20 || !dexSwapPayload?.allowanceTarget) return;
     const tokenAddr =
       dexSwapPayload.sellToken ||
       linkedTokenAddress ||
@@ -776,8 +834,12 @@ export default function TradingPage() {
         `Transaksi ERC-20 Approve terkirim di ${chainLabel} (${tx.hash.slice(0, 12)}...). Menunggu konfirmasi...`
       );
       await tx.wait(1);
+      // Unlock Approve Proposal button automatically so user can refresh calldata swap cleanly
+      setProposalStatus('PENDING');
+      setDexSwapPayload(null);
+      setDexPreflight(null);
       setActionFeedback(
-        `OK: ERC-20 Allowance (0x AllowanceHolder) terkonfirmasi di ${chainLabel}! Klik "Approve Proposal" ulang untuk refresh calldata swap.`
+        `OK: ERC-20 Allowance (0x AllowanceHolder) terkonfirmasi di ${chainLabel}! Klik "Approve Proposal" di bawah untuk refresh calldata swap terbaru.`
       );
     } catch (err: any) {
       setActionFeedback(`Notice: MetaMask ERC-20 Approve dibatalkan / gagal: ${normalizeWeb3Error(err)}`);
@@ -787,7 +849,15 @@ export default function TradingPage() {
   };
 
   const handleSignZeroXSwap = async () => {
-    if (!dexSwapPayload?.available || !dexSwapPayload.transaction) return;
+    if (dexSigning || dexApprovingErc20 || !dexSwapPayload?.available || !dexSwapPayload.transaction) return;
+    if (dexTokenSafety?.hardBlocked) {
+      setActionFeedback('Error: Swap diblokir oleh GoPlus Honeypot Guard.');
+      return;
+    }
+    if (dexPreflight?.status === 'LIKELY_REVERT' && !confirmLikelyRevertOverride) {
+      setActionFeedback('Notice: Centang konfirmasi Pre-Flight Warning terlebih dahulu sebelum menandatangani swap.');
+      return;
+    }
     setDexSigning(true);
     try {
       const targetChain = dexSwapPayload.chainId || dexChainId;
@@ -797,6 +867,13 @@ export default function TradingPage() {
         return;
       }
       const signer = await getBrowserSigner();
+      const activeAddr = await signer.getAddress();
+      if (walletAddress && activeAddr.toLowerCase() !== walletAddress.toLowerCase()) {
+        setActionFeedback(
+          `Notice: Akun MetaMask aktif (${activeAddr.slice(0, 8)}...) berbeda dari wallet SIWE (${walletAddress.slice(0, 8)}...). Pilih wallet SIWE agar 0x takerAddress cocok.`
+        );
+        return;
+      }
       const tx = await signer.sendTransaction({
         to: dexSwapPayload.transaction.to,
         data: dexSwapPayload.transaction.data,
@@ -969,8 +1046,9 @@ export default function TradingPage() {
         onSelect={(item) => {
           if (item.address) {
             setExecutionMode('DEX_NON_CUSTODIAL');
+            setDexChainManuallyChosen(true);
             setDexChainId(item.chainId);
-            setLinkedTokenAddress(item.address);
+            syncDexTokenSelection(item.address, item.chainId);
           } else {
             setSymbol(item.symbol);
           }
@@ -1243,8 +1321,14 @@ export default function TradingPage() {
               )}
             </div>
 
-            {(linkedTokenAddress || linkedProposalId || linkedAgentHandoff) && (
+            {(linkedTokenAddress || linkedProposalId || linkedAgentHandoff || linkedPartnerSlug) && (
               <div style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', padding: '8px', borderRadius: '6px', backgroundColor: 'var(--color-badge-info-bg)', border: '1px solid var(--color-badge-info-border)', marginBottom: '10px', color: 'var(--color-badge-info-text)', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                {linkedPartnerSlug && (
+                  <div>
+                    White-Label Partner: <strong>{linkedPartnerSlug}</strong>
+                    {linkedRefWallet ? ` · Ref ${linkedRefWallet.slice(0, 8)}...` : ''}
+                  </div>
+                )}
                 {linkedAgentHandoff && (
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                     <span>
@@ -1285,7 +1369,13 @@ export default function TradingPage() {
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px', marginBottom: '8px' }}>
               <button
                 type="button"
-                onClick={() => setExecutionMode('PAPER')}
+                onClick={() => {
+                  setExecutionMode('PAPER');
+                  setDexSwapPayload(null);
+                  setDexPreflight(null);
+                  setConfirmLikelyRevertOverride(false);
+                  setProposalStatus('PENDING');
+                }}
                 className={`btn-pill ${executionMode === 'PAPER' ? 'active' : ''}`}
                 style={{ padding: '7px 6px' }}
               >
@@ -1293,7 +1383,13 @@ export default function TradingPage() {
               </button>
               <button
                 type="button"
-                onClick={() => setExecutionMode('DEX_NON_CUSTODIAL')}
+                onClick={() => {
+                  setExecutionMode('DEX_NON_CUSTODIAL');
+                  setDexSwapPayload(null);
+                  setDexPreflight(null);
+                  setConfirmLikelyRevertOverride(false);
+                  setProposalStatus('PENDING');
+                }}
                 className={`btn-pill ${executionMode === 'DEX_NON_CUSTODIAL' ? 'active' : ''}`}
                 style={{ padding: '7px 6px' }}
               >
@@ -1301,7 +1397,13 @@ export default function TradingPage() {
               </button>
               <button
                 type="button"
-                onClick={() => setExecutionMode('CEX_SINGLE_SHOT')}
+                onClick={() => {
+                  setExecutionMode('CEX_SINGLE_SHOT');
+                  setDexSwapPayload(null);
+                  setDexPreflight(null);
+                  setConfirmLikelyRevertOverride(false);
+                  setProposalStatus('PENDING');
+                }}
                 className={`btn-pill ${executionMode === 'CEX_SINGLE_SHOT' ? 'active' : ''}`}
                 style={{ padding: '7px 6px' }}
               >
@@ -1460,6 +1562,7 @@ export default function TradingPage() {
                   <button
                     type="button"
                     onClick={() => {
+                      venueChosenRef.current = true;
                       setVenueManuallyChosen(true);
                       setCexVenue('BINANCE');
                     }}
@@ -1471,6 +1574,7 @@ export default function TradingPage() {
                   <button
                     type="button"
                     onClick={() => {
+                      venueChosenRef.current = true;
                       setVenueManuallyChosen(true);
                       setCexVenue('BYBIT');
                     }}
@@ -1525,7 +1629,10 @@ export default function TradingPage() {
                 onChange={(e) => {
                   setOrderSide(e.target.value as 'BUY' | 'SELL');
                   setDexSwapPayload(null);
+                  setDexPreflight(null);
+                  setConfirmLikelyRevertOverride(false);
                   setDexTxHash(null);
+                  setProposalStatus('PENDING');
                 }}
                 className="input"
                 style={{ padding: '6px 8px', fontSize: '11px', fontWeight: 700 }}
@@ -1536,7 +1643,10 @@ export default function TradingPage() {
               <select
                 aria-label="Order type"
                 value={orderType}
-                onChange={(e) => setOrderType(e.target.value as 'MARKET' | 'LIMIT')}
+                onChange={(e) => {
+                  setOrderType(e.target.value as 'MARKET' | 'LIMIT');
+                  setProposalStatus('PENDING');
+                }}
                 className="input"
                 style={{ padding: '6px 8px', fontSize: '11px', fontWeight: 700 }}
               >
@@ -1549,7 +1659,13 @@ export default function TradingPage() {
                 step="0.01"
                 min="0.001"
                 value={orderQty}
-                onChange={(e) => setOrderQty(parseFloat(e.target.value) || 0.1)}
+                onChange={(e) => {
+                  setOrderQty(parseFloat(e.target.value) || 0.1);
+                  setDexSwapPayload(null);
+                  setDexPreflight(null);
+                  setConfirmLikelyRevertOverride(false);
+                  setProposalStatus('PENDING');
+                }}
                 className="input"
                 style={{ padding: '6px 8px', fontSize: '11px', fontFamily: 'var(--font-mono)' }}
                 title="Order Quantity"
@@ -1559,13 +1675,36 @@ export default function TradingPage() {
                 type="number"
                 step="0.1"
                 min="0.1"
-                max="10"
+                max="3"
                 value={orderSlippagePct}
-                onChange={(e) => setOrderSlippagePct(parseFloat(e.target.value) || 1.5)}
+                onChange={(e) => {
+                  setOrderSlippagePct(Math.min(3, Math.max(0.1, parseFloat(e.target.value) || 1.5)));
+                  setDexSwapPayload(null);
+                  setDexPreflight(null);
+                  setConfirmLikelyRevertOverride(false);
+                  setProposalStatus('PENDING');
+                }}
                 className="input"
                 style={{ padding: '6px 8px', fontSize: '11px', fontFamily: 'var(--font-mono)' }}
-                title="Max Slippage (%)"
+                title="Max Slippage (% · Risk Gate max 3.0%)"
               />
+              {orderType === 'LIMIT' && (
+                <input
+                  aria-label="Limit Price (USD)"
+                  type="number"
+                  step="any"
+                  min="0.000001"
+                  value={orderLimitPrice}
+                  onChange={(e) => {
+                    setOrderLimitPrice(e.target.value);
+                    setProposalStatus('PENDING');
+                  }}
+                  placeholder={`Limit Price USD (last ~$${lastClose})`}
+                  className="input"
+                  style={{ gridColumn: 'span 2', padding: '6px 8px', fontSize: '11px', fontFamily: 'var(--font-mono)' }}
+                  title="Limit Price (USD)"
+                />
+              )}
             </div>
 
             <p style={{ fontSize: '12px', color: 'var(--color-muted)', marginBottom: '16px' }}>

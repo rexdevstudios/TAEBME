@@ -7,6 +7,7 @@ import {
   type AutoPilotPresetDraft,
   type SignalPresetListing,
 } from '@packages/agent/signal-marketplace';
+import { formatApiErrorMessage } from '@packages/launchpad/web3-provider';
 import { useLocale } from '../context/LocaleContext';
 
 type EnrichedPresetListing = SignalPresetListing & {
@@ -44,29 +45,34 @@ export function SignalMarketplacePanel({
 
   useEffect(() => {
     if (!highlightedPresetId || presets.length === 0) return;
-    const targetEl = cardRefs.current[highlightedPresetId];
-    if (targetEl && typeof targetEl.scrollIntoView === 'function') {
-      targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }
+    const timer = setTimeout(() => {
+      const targetEl = cardRefs.current[highlightedPresetId];
+      if (targetEl && typeof targetEl.scrollIntoView === 'function') {
+        targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }, 120);
+    return () => clearTimeout(timer);
   }, [highlightedPresetId, presets.length]);
 
-  const loadPresets = async () => {
+  const loadPresets = async (signal?: AbortSignal) => {
     setLoading(true);
     try {
-      const res = await fetch('/api/agent/marketplace');
-      const json = await res.json();
+      const res = await fetch('/api/agent/marketplace', { signal });
+      const json = await res.json().catch(() => null);
       if (json?.success && Array.isArray(json?.data?.presets)) {
         setPresets(json.data.presets);
       }
     } catch {
-      // ignore
+      // ignore aborted or transient load error
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    loadPresets();
+    const controller = new AbortController();
+    loadPresets(controller.signal);
+    return () => controller.abort();
   }, []);
 
   const handlePublish = async (e: React.FormEvent) => {
@@ -92,9 +98,9 @@ export function SignalMarketplacePanel({
             .filter(Boolean),
         }),
       });
-      const json = await res.json();
-      if (!res.ok || !json.success) {
-        setFeedback(`Notice: ${json.error || 'Failed to publish preset'}`);
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        setFeedback(`Notice: ${formatApiErrorMessage(json?.error, 'Failed to publish preset')}`);
         return;
       }
       setTitle('');
@@ -102,8 +108,8 @@ export function SignalMarketplacePanel({
       setShowPublish(false);
       setFeedback('OK: Strategy preset published to Marketplace (80% Creator / 20% Platform Treasury).');
       await loadPresets();
-    } catch (err: any) {
-      setFeedback(`Notice: ${err?.message || 'Network error'}`);
+    } catch (err: unknown) {
+      setFeedback(`Notice: ${formatApiErrorMessage(err, 'Network error')}`);
     } finally {
       setBusyId(null);
     }
@@ -122,9 +128,9 @@ export function SignalMarketplacePanel({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'SUBSCRIBE', presetId: preset.id }),
       });
-      const json = await res.json();
-      if (!res.ok || !json.success) {
-        setFeedback(`Notice: ${json.error || 'Subscription failed'}`);
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        setFeedback(`Notice: ${formatApiErrorMessage(json?.error, 'Subscription failed')}`);
         return;
       }
       const appliedPreset: SignalPresetListing = json.data?.preset || preset;

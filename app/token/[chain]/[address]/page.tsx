@@ -42,21 +42,28 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   }
 
   const tokenLaunch = await defaultDraftDbAdapter.getTokenLaunchByAddress?.(norm.chain, rawAddr);
+  const isRegistered = Boolean(tokenLaunch);
   const ticker = tokenLaunch?.ticker || 'TOKEN';
-  const name = tokenLaunch?.name || `${chainName} Token`;
+  const name = tokenLaunch?.name || `${chainName} External Token`;
 
   return {
-    title: `$${ticker} (${name}) — Verified Token Portal | POOLNET`,
-    description: `${name} ($${ticker}) on ${chainName}. 0% Tax, Autonomous Bonding Curve, Live DexScreener Telemetry.`,
+    title: isRegistered
+      ? `$${ticker} (${name}) — Verified Token Portal | POOLNET`
+      : `${name} — External Token Portal | POOLNET`,
+    description: isRegistered
+      ? `${name} ($${ticker}) on ${chainName}. 0% Tax, Autonomous Bonding Curve, Live DexScreener Telemetry.`
+      : `Inspect ${rawAddr} on ${chainName} with live charts & GoPlus security audit on POOLNET.`,
     openGraph: {
-      title: `$${ticker} (${name}) — Verified POOLNET Protocol`,
-      description: `Explore live charts, security audit, and 1-click swap for $${ticker} on ${chainName}.`,
+      title: isRegistered ? `$${ticker} (${name}) — Verified POOLNET Protocol` : `${name} | POOLNET Terminal`,
+      description: `Explore live charts, security audit, and non-custodial swap for $${ticker} on ${chainName}.`,
       images: [tokenLaunch?.imageUrl || '/token-default.svg'],
     },
     twitter: {
       card: 'summary_large_image',
-      title: `$${ticker} on ${chainName}`,
-      description: `0% Tax, Autonomous Flywheel, LP Locked.`,
+      title: isRegistered ? `$${ticker} on ${chainName}` : `${name} on ${chainName}`,
+      description: isRegistered
+        ? `0% Tax, Autonomous Flywheel, LP Locked.`
+        : `Live chart telemetry & GoPlus security audit on ${chainName}.`,
     },
   };
 }
@@ -102,30 +109,34 @@ export default async function TokenPortalPage({ params }: PageProps) {
   const lookupAddress = norm.contractAddress || params.address;
   const isSol = norm.isSolana;
 
-  // Query PostgreSQL Single Source of Truth
-  const dbLaunch = await defaultDraftDbAdapter.getTokenLaunchByAddress?.(norm.chain, lookupAddress);
+  // Query PostgreSQL SSOT + platform config in parallel (eliminates sequential DB waterfall)
+  const [dbLaunch, platformCfg] = await Promise.all([
+    defaultDraftDbAdapter.getTokenLaunchByAddress?.(norm.chain, lookupAddress) ?? Promise.resolve(null),
+    defaultBillingDbAdapter.getPlatformFeeAndRiskConfig().catch(() => null),
+  ]);
 
   // Query Active SocialFi Campaigns for this Token
   const tokenCampaigns = dbLaunch?.launchId
     ? await defaultBountyDbAdapter.listCampaigns(dbLaunch.launchId)
     : [];
 
-  // Query SSOT Launchpad Contract Address override from PostgreSQL platform config
-  const platformCfg = await defaultBillingDbAdapter.getPlatformFeeAndRiskConfig().catch(() => null);
   const ssotLaunchpadContract = platformCfg?.launchpadContractAddress || null;
+  const isRegisteredPoolnetLaunch = Boolean(dbLaunch);
 
-  // Extract or fallback metadata
-  const tokenName = dbLaunch?.name || (isSol ? `Solana Token ${lookupAddress.slice(0, 4)}` : `Base Token ${lookupAddress.slice(0, 6)}`);
-  const tokenTicker = dbLaunch?.ticker || (isSol ? `SOL-${lookupAddress.slice(0, 4)}` : 'TOKEN');
+  // Extract metadata — NEVER fabricate "94/100 SAFE" / "0% Tax" / "$12,500 Raised" for unverified external contracts
+  const tokenName = dbLaunch?.name || (isSol ? `External Solana Token ${lookupAddress.slice(0, 4)}` : `External Token ${lookupAddress.slice(0, 6)}`);
+  const tokenTicker = dbLaunch?.ticker || (isSol ? `SOL-${lookupAddress.slice(0, 4)}` : 'UNVERIFIED');
   const tokenDescription = dbLaunch?.description ||
-    `Autonomous decentralized protocol deployed on ${norm.chain.toUpperCase()}. Verified on-chain liquidity, 0% tax policy, and anti-MEV protection.`;
+    `External unverified contract on ${norm.chain.toUpperCase()}. Not launched via POOLNET verified factory — run a live GoPlus security scan in the Trading Terminal before interacting.`;
   const tokenImageUrl = dbLaunch?.imageUrl || '/token-default.svg';
-  const launchMode = dbLaunch?.launchMode || (isSol ? 'PUMP_FUN' : 'BONDING_CURVE');
-  const riskScore = dbLaunch?.riskScore ?? 94;
-  const raisedAmount = dbLaunch?.raisedAmount ?? 12500;
-  const graduationThreshold = dbLaunch?.graduationThreshold ?? 69000;
-  const graduationProgress = Math.min(100, Math.round((raisedAmount / graduationThreshold) * 100));
-  const isGraduated = Boolean(dbLaunch?.isGraduated) || graduationProgress >= 100;
+  const launchMode = dbLaunch?.launchMode || (isSol ? 'PUMP_FUN' : 'EXTERNAL_CONTRACT');
+  const riskScore = isRegisteredPoolnetLaunch ? (dbLaunch?.riskScore ?? null) : null;
+  const raisedAmount = isRegisteredPoolnetLaunch ? (dbLaunch?.raisedAmount ?? 0) : 0;
+  const graduationThreshold = isRegisteredPoolnetLaunch ? (dbLaunch?.graduationThreshold ?? 69000) : 69000;
+  const graduationProgress = isRegisteredPoolnetLaunch
+    ? Math.min(100, Math.round((raisedAmount / graduationThreshold) * 100))
+    : 0;
+  const isGraduated = isRegisteredPoolnetLaunch && (Boolean(dbLaunch?.isGraduated) || graduationProgress >= 100);
   const dexPairAddress = dbLaunch?.dexPairAddress;
 
   // Explorer link by chain
@@ -211,15 +222,31 @@ export default async function TokenPortalPage({ params }: PageProps) {
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '16px', color: 'var(--color-muted)', flexWrap: 'wrap' }}>
-          <span>
-            TAX: <strong style={{ color: 'var(--color-badge-success-text)' }}>0% BUY / 0% SELL</strong>
-          </span>
-          <span>
-            LIQUIDITY: <strong style={{ color: 'var(--color-badge-info-text)' }}>LOCKED &amp; VERIFIED</strong>
-          </span>
-          <span>
-            AUDIT: <strong style={{ color: 'var(--color-badge-success-text)' }}>{riskScore}/100 SAFE</strong>
-          </span>
+          {isRegisteredPoolnetLaunch ? (
+            <>
+              <span>
+                TAX: <strong style={{ color: 'var(--color-badge-success-text)' }}>0% BUY / 0% SELL</strong>
+              </span>
+              <span>
+                LIQUIDITY: <strong style={{ color: 'var(--color-badge-info-text)' }}>FACTORY VERIFIED</strong>
+              </span>
+              <span>
+                AUDIT:{' '}
+                <strong style={{ color: 'var(--color-badge-success-text)' }}>
+                  {riskScore !== null ? `${riskScore}/100 VERIFIED` : 'FACTORY TEMPLATE'}
+                </strong>
+              </span>
+            </>
+          ) : (
+            <>
+              <span>
+                STATUS: <strong style={{ color: 'var(--color-badge-warning-text)' }}>UNVERIFIED EXTERNAL CONTRACT</strong>
+              </span>
+              <span>
+                TAX / LIQUIDITY: <strong style={{ color: 'var(--color-badge-warning-text)' }}>UNAUDITED — VERIFY ON GOPLUS</strong>
+              </span>
+            </>
+          )}
           <span>
             ROUTER: <strong style={{ color: 'var(--color-badge-purple-text)' }}>{isSol ? 'PUMP.FUN / RAYDIUM' : 'DOPPLER SETTLER AMM'}</strong>
           </span>
@@ -604,34 +631,42 @@ export default async function TokenPortalPage({ params }: PageProps) {
             </div>
             <div>
               <h3 style={{ margin: 0, fontSize: '14px', fontWeight: 700, color: 'var(--color-foreground)' }}>
-                Audited Bonding Curve &amp; LP Lock
+                {isRegisteredPoolnetLaunch ? 'Audited Bonding Curve & LP Lock' : 'External Unregistered Contract'}
               </h3>
               <span className="text-muted" style={{ fontSize: '11px' }}>
-                Target Graduasi: ${graduationThreshold.toLocaleString()}
+                {isRegisteredPoolnetLaunch
+                  ? `Target Graduasi: $${graduationThreshold.toLocaleString()}`
+                  : 'Kontrak di luar factory terverifikasi POOLNET'}
               </span>
             </div>
           </div>
           <p className="text-muted" style={{ fontSize: '12px', margin: 0, lineHeight: '1.5' }}>
-            Harga token bergerak secara deterministik mengikuti kurva bonding dan otomatis mengunci likuiditas DEX saat target graduasi tercapai.
+            {isRegisteredPoolnetLaunch
+              ? 'Harga token bergerak secara deterministik mengikuti kurva bonding dan otomatis mengunci likuiditas DEX saat target graduasi tercapai.'
+              : 'Token ini tidak terdaftar pada factory BondingCurveLaunchpad.sol. Periksa status likuiditas & lock LP langsung di explorer / DexScreener.'}
           </p>
         </div>
 
         <div className="stat-card" style={{ padding: '20px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '12px' }}>
-            <div style={{ padding: '8px', borderRadius: '8px', backgroundColor: 'var(--color-badge-success-bg)' }}>
-              <ShieldCheck size={20} style={{ color: 'var(--color-badge-success-text)' }} />
+            <div style={{ padding: '8px', borderRadius: '8px', backgroundColor: isRegisteredPoolnetLaunch ? 'var(--color-badge-success-bg)' : 'var(--color-badge-warning-bg)' }}>
+              <ShieldCheck size={20} style={{ color: isRegisteredPoolnetLaunch ? 'var(--color-badge-success-text)' : 'var(--color-badge-warning-text)' }} />
             </div>
             <div>
               <h3 style={{ margin: 0, fontSize: '14px', fontWeight: 700, color: 'var(--color-foreground)' }}>
-                0% Token Transfer Tax
+                {isRegisteredPoolnetLaunch ? '0% Token Transfer Tax' : 'Tax & Mint Risk Unverified'}
               </h3>
               <span className="text-muted" style={{ fontSize: '11px' }}>
-                {isSol ? 'Clean SPL Token Standard' : 'Clean ERC-20 Standard'}
+                {isRegisteredPoolnetLaunch
+                  ? isSol ? 'Clean SPL Token Standard' : 'Clean ERC-20 Standard'
+                  : 'Jalankan GoPlus Scan sebelum swap'}
               </span>
             </div>
           </div>
           <p className="text-muted" style={{ fontSize: '12px', margin: 0, lineHeight: '1.5' }}>
-            Kontrak token bebas dari potongan transfer tersembunyi (0% buy/sell token tax). Biaya 1% hanya berlaku pada level protokol kurva bonding.
+            {isRegisteredPoolnetLaunch
+              ? 'Kontrak token bebas dari potongan transfer tersembunyi (0% buy/sell token tax). Biaya 1% hanya berlaku pada level protokol kurva bonding.'
+              : 'Tax beli/jual dan fungsi mint/honeypot belum diverifikasi di sisi server untuk kontrak eksternal ini. Gunakan GoPlus Gate saat trade via /trading.'}
           </p>
         </div>
 

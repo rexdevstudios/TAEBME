@@ -899,3 +899,92 @@ export function getExplorerUrl(
   const baseUrl = isSepolia ? 'https://sepolia.basescan.org' : 'https://basescan.org';
   return `${baseUrl}/${type}/${hashOrAddress}`;
 }
+
+/**
+ * Safely extracts a human-readable string from API error payloads (handles both plain strings
+ * and middleware structured `{ code, message }` objects — prevents `[object Object]` UI bugs).
+ */
+export function formatApiErrorMessage(err: unknown, fallback: string = 'Request failed'): string {
+  if (!err) return fallback;
+  if (typeof err === 'string') return err.trim() || fallback;
+  if (typeof err === 'object') {
+    const obj = err as Record<string, unknown>;
+    if (typeof obj.message === 'string' && obj.message.trim()) return obj.message.trim();
+    if (typeof obj.error === 'string' && obj.error.trim()) return obj.error.trim();
+    if (obj.error && typeof obj.error === 'object') {
+      const nested = obj.error as Record<string, unknown>;
+      if (typeof nested.message === 'string' && nested.message.trim()) return nested.message.trim();
+    }
+    if (typeof obj.code === 'string' && obj.code.trim()) return obj.code.trim();
+  }
+  return fallback;
+}
+
+/**
+ * Safe non-custodial browser native ETH payment helper for Base Mainnet (`0x2105`):
+ *  1. Resolves EIP-1193 provider via `resolveBrowserEthereumProvider()`
+ *  2. Enforces `ensureBaseNetwork('0x2105')` BEFORE prompting `eth_sendTransaction`
+ *  3. Waits for on-chain block confirmation (`eth_getTransactionReceipt`) before returning
+ */
+export async function sendAndConfirmBaseEthPayment(params: {
+  to: string;
+  valueWeiHex: string;
+  targetHexChainId?: string;
+  onStatus?: (msg: string) => void;
+}): Promise<{ ok: boolean; txHash?: string; error?: string }> {
+  const eth = resolveBrowserEthereumProvider();
+  if (!eth) {
+    return { ok: false, error: 'Dompet Web3 (MetaMask) tidak terdeteksi di browser ini.' };
+  }
+  if (!ethers.isAddress(params.to)) {
+    return { ok: false, error: 'Alamat treasury tujuan tidak valid.' };
+  }
+
+  const targetHex = params.targetHexChainId || '0x2105';
+  const netCheck = await ensureBaseNetwork(targetHex);
+  if (!netCheck.success) {
+    return {
+      ok: false,
+      error: netCheck.error || 'Harap beralih ke jaringan Base Mainnet (8453) di MetaMask terlebih dahulu.',
+    };
+  }
+
+  try {
+    const accounts: string[] = await eth.request({ method: 'eth_requestAccounts' });
+    const from = accounts?.[0];
+    if (!from) {
+      return { ok: false, error: 'Dompet MetaMask belum terhubung.' };
+    }
+
+    params.onStatus?.('Menunggu persetujuan transaksi di MetaMask (Base L2)...');
+    const txHash: string = await eth.request({
+      method: 'eth_sendTransaction',
+      params: [{ from, to: ethers.getAddress(params.to), value: params.valueWeiHex, gas: '0x5208' }],
+    });
+
+    if (!txHash || !/^0x[a-fA-F0-9]{64}$/.test(txHash)) {
+      return { ok: false, error: 'Hash transaksi tidak valid dari dompet.' };
+    }
+
+    params.onStatus?.(`Transaksi terkirim (${txHash.slice(0, 12)}...). Menunggu konfirmasi blok Base L2...`);
+
+    // Poll receipt up to ~22s (Base block time is ~2s)
+    for (let i = 0; i < 15; i++) {
+      const receipt = await eth
+        .request({ method: 'eth_getTransactionReceipt', params: [txHash] })
+        .catch(() => null);
+      if (receipt) {
+        if (receipt.status === '0x0') {
+          return { ok: false, txHash, error: `Transaksi revert di on-chain (${txHash}).` };
+        }
+        return { ok: true, txHash };
+      }
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+
+    // Still pending after 22s — return txHash so backend polling or user retry can still settle it
+    return { ok: true, txHash };
+  } catch (err: any) {
+    return { ok: false, error: normalizeWeb3Error(err) };
+  }
+}

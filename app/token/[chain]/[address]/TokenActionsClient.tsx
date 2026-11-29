@@ -69,7 +69,21 @@ export default function TokenActionsClient({
 
     setIsBuyingOnChain(true);
     try {
-      const targetHex = chain === 'robinhood' || chain === 'robinhood-mainnet' ? '0x1237' : '0x2105';
+      const chainNorm = chain.toLowerCase();
+      const targetHex =
+        chainNorm === 'robinhood' || chainNorm === 'robinhood-mainnet'
+          ? '0x1237'
+          : chainNorm === 'arbitrum' || chainNorm === 'arbitrum-mainnet'
+            ? '0xa4b1'
+            : chainNorm === 'arc' || chainNorm === 'arc-mainnet'
+              ? '0x13b2'
+              : '0x2105';
+      if (targetHex !== '0x2105' && targetHex !== '0x1237') {
+        setOnChainSwapMsg(
+          `Notice: Kontrak BondingCurveLaunchpad hanya aktif di Base Mainnet (0x2105) / Robinhood L2 (0x1237). Gunakan Doppler / Uniswap v3 untuk jaringan ${chain.toUpperCase()}.`
+        );
+        return;
+      }
       const netCheck = await ensureBaseNetwork(targetHex);
       if (!netCheck.success) {
         setOnChainSwapMsg(`Notice: ${netCheck.error || 'Harap beralih ke jaringan yang sesuai di MetaMask.'}`);
@@ -78,21 +92,42 @@ export default function TokenActionsClient({
 
       const signer = await getBrowserSigner();
       const contract = getLaunchpadContract(signer, launchpadContractAddress);
-      const tokenAmtWei = ethers.parseEther(String(Math.max(1, Math.floor(ethVal * 2500000))));
-      const valueWei = ethers.parseEther(swapAmount);
+      const tokenAddr = ethers.getAddress(contractAddress);
+      const userBudgetWei = ethers.parseEther(swapAmount);
+      let tokenAmtWei = ethers.parseEther(String(Math.max(1, Math.floor(ethVal * 2500000))));
+      let valueWei = userBudgetWei;
+
+      // Quote exact curve cost on-chain via calculateCost so buyTokens does not revert on steep curves
+      try {
+        const quotedCost: bigint = await contract.calculateCost(tokenAddr, tokenAmtWei);
+        if (quotedCost > BigInt(0)) {
+          if (quotedCost > userBudgetWei) {
+            // Scale token amount proportionally into user's ETH budget with 2% safety margin
+            const scaled = (tokenAmtWei * userBudgetWei * 98n) / (quotedCost * 100n);
+            if (scaled > BigInt(0)) {
+              tokenAmtWei = scaled;
+              valueWei = await contract.calculateCost(tokenAddr, tokenAmtWei);
+            }
+          } else {
+            valueWei = quotedCost;
+          }
+        }
+      } catch {
+        // Fallback to direct user budget if read-only calculateCost unavailable on this contract variant
+      }
 
       let tx;
       if (referralWallet.trim() && ethers.isAddress(referralWallet.trim())) {
         setOnChainSwapMsg('Menunggu konfirmasi MetaMask (buyTokensWithReferral — 0.25% KOL Rebate)...');
         tx = await contract.buyTokensWithReferral(
-          ethers.getAddress(contractAddress),
+          tokenAddr,
           tokenAmtWei,
           ethers.getAddress(referralWallet.trim()),
           { value: valueWei }
         );
       } else {
         setOnChainSwapMsg('Menunggu konfirmasi MetaMask (buyTokens pada BondingCurveLaunchpad.sol)...');
-        tx = await contract.buyTokens(ethers.getAddress(contractAddress), tokenAmtWei, { value: valueWei });
+        tx = await contract.buyTokens(tokenAddr, tokenAmtWei, { value: valueWei });
       }
 
       setOnChainSwapMsg(`Transaksi terkirim (${tx.hash.slice(0, 12)}...). Menunggu konfirmasi blok...`);

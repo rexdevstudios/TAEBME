@@ -75,18 +75,21 @@ export interface OwnedTransferValidationResult {
 }
 
 const TRANSFER_COMMAND_REGEX =
-  /\b(transfer|send|kirim|kirimkan|withdraw|tarik|pindahkan|move\s+funds|sweep)\b/i;
+  /\b(transfer|send|kirim|kirimkan|withdraw|tarik|pindahkan|move\s+funds|sweep|bridge|pay|bayar|tip|donate|give|approve|deliver|remit|payout|tf)\b/i;
 
 const OWN_WALLET_ALIAS_REGEX =
   /\b(my\s+wallet|own\s+wallet|wallet\s+saya|dompet\s+saya|akun\s+utama|wallet\s+utama)\b/i;
 
 const EVM_ADDRESS_GLOBAL_REGEX = /\b0x[a-fA-F0-9]{40}\b/g;
+const ENS_DOMAIN_REGEX = /\b[a-z0-9][a-z0-9-]{1,62}\.(eth|base\.eth|cb\.id|lens|sol)\b/gi;
+const SOCIAL_HANDLE_DEST_REGEX = /(?:^|\s)@([a-zA-Z0-9_]{2,32})\b/g;
+const SOLANA_BASE58_ADDRESS_REGEX = /\b[1-9A-HJ-NP-Za-km-z]{32,44}\b/g;
 
 /**
- * Pure, deterministic 3-Zone Owned-Wallet Transfer Allowlist Guard (Phase EF).
+ * Pure, deterministic 3-Zone Owned-Wallet Transfer Allowlist Guard (Phase EF/FY).
  * - Non-transfer prompts pass untouched (`isTransferCommand: false, allowed: true`).
- * - Transfer/withdraw prompts MUST target only verified owned wallets (e.g., SIWE session wallet).
- * - Any external/unregistered 0x address is hard-blocked (`TRANSFER_DESTINATION_NOT_WHITELISTED`).
+ * - Transfer/withdraw/bridge/approve prompts MUST target only verified owned wallets (e.g., SIWE session wallet).
+ * - Any external/unregistered 0x address, ENS name, @handle, or Solana Base58 destination is hard-blocked.
  */
 export function validateOwnedWalletTransferPrompt(
   prompt: string,
@@ -103,7 +106,43 @@ export function validateOwnedWalletTransferPrompt(
       .filter((w) => /^0x[a-f0-9]{40}$/.test(w))
   );
 
+  // Block external non-EVM aliases (ENS, @handle, Solana Base58) even if combined with "my wallet"
+  const ensMatch = clean.match(ENS_DOMAIN_REGEX);
+  if (ensMatch && ensMatch.length > 0) {
+    return {
+      isTransferCommand: true,
+      allowed: false,
+      code: 'TRANSFER_DESTINATION_NOT_WHITELISTED',
+      blockedAddress: ensMatch[0],
+      reason: `TRANSFER_DESTINATION_NOT_WHITELISTED: External domain destination "${ensMatch[0]}" cannot be verified against your owned-wallet allowlist.`,
+    };
+  }
+
+  const handleMatch = Array.from(clean.matchAll(SOCIAL_HANDLE_DEST_REGEX)).map((m) => `@${m[1]}`);
+  if (handleMatch.length > 0) {
+    return {
+      isTransferCommand: true,
+      allowed: false,
+      code: 'TRANSFER_DESTINATION_NOT_WHITELISTED',
+      blockedAddress: handleMatch[0],
+      reason: `TRANSFER_DESTINATION_NOT_WHITELISTED: External handle destination "${handleMatch[0]}" is prohibited via AI Agent.`,
+    };
+  }
+
   const foundAddresses = Array.from(clean.matchAll(EVM_ADDRESS_GLOBAL_REGEX)).map((m) => m[0]);
+
+  const solanaCandidates = (clean.match(SOLANA_BASE58_ADDRESS_REGEX) || []).filter(
+    (cand) => !/^0x/i.test(cand) && /[A-Z]/.test(cand) && /[a-z]/.test(cand) && /\d/.test(cand)
+  );
+  if (solanaCandidates.length > 0) {
+    return {
+      isTransferCommand: true,
+      allowed: false,
+      code: 'TRANSFER_DESTINATION_NOT_WHITELISTED',
+      blockedAddress: solanaCandidates[0],
+      reason: `TRANSFER_DESTINATION_NOT_WHITELISTED: External non-EVM address "${solanaCandidates[0]}" is not in your verified owned-wallet allowlist.`,
+    };
+  }
 
   if (foundAddresses.length === 0) {
     if (OWN_WALLET_ALIAS_REGEX.test(clean) && normalizedOwned.size > 0) {

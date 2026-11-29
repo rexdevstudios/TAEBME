@@ -23,7 +23,7 @@ export const AngelDealRoomModal: React.FC<AngelDealRoomModalProps> = ({
   onClose,
   connectedWallet,
 }) => {
-  const [targetToken, setTargetToken] = useState('0xTokenAlpha1234567890abcdef');
+  const [targetToken, setTargetToken] = useState('');
   const [allocationAmount, setAllocationAmount] = useState('50000');
   const [whitelistCheck, setWhitelistCheck] = useState<{
     checked: boolean;
@@ -31,6 +31,7 @@ export const AngelDealRoomModal: React.FC<AngelDealRoomModalProps> = ({
     proof: string[];
     root: string;
   } | null>(null);
+  const [isChecking, setIsChecking] = useState(false);
   const [isClaiming, setIsClaiming] = useState(false);
   const [claimSuccess, setClaimSuccess] = useState(false);
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
@@ -40,30 +41,38 @@ export const AngelDealRoomModal: React.FC<AngelDealRoomModalProps> = ({
 
   const handleCheckEligibility = async () => {
     if (!connectedWallet) {
-      setActionFeedback('Notice: Silakan hubungkan dompet Web3 terlebih dahulu.');
+      setActionFeedback('Notice: Silakan hubungkan dompet Web3 (SIWE) terlebih dahulu.');
       return;
     }
+    const cleanToken = targetToken.trim();
+    if (!ethers.isAddress(cleanToken)) {
+      setActionFeedback('Error: Masukkan alamat kontrak EVM token yang valid (0x..., 42 karakter).');
+      return;
+    }
+    setIsChecking(true);
     setActionFeedback(null);
     try {
       const res = await fetch(
-        `/api/launchpad/whitelist?tokenAddress=${encodeURIComponent(targetToken)}&walletAddress=${encodeURIComponent(connectedWallet)}`
+        `/api/launchpad/whitelist?tokenAddress=${encodeURIComponent(cleanToken)}&walletAddress=${encodeURIComponent(connectedWallet)}`
       );
-      const json = await res.json();
-      if (json.success && json.data) {
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json.success && json.data) {
         setWhitelistCheck({
           checked: true,
-          isEligible: json.data.isWhitelisted,
-          proof: json.data.merkleProof,
-          root: json.data.merkleRoot,
+          isEligible: Boolean(json.data.isWhitelisted),
+          proof: Array.isArray(json.data.merkleProof) ? json.data.merkleProof : [],
+          root: String(json.data.merkleRoot || ''),
         });
         if (!json.data.isWhitelisted) {
           setActionFeedback('Error: Dompet Anda tidak terdaftar dalam whitelist alokasi kampanye ini.');
         }
       } else {
-        setActionFeedback(`Error: Gagal verifikasi whitelist: ${json.error?.message || 'Error'}`);
+        setActionFeedback(`Error: Gagal verifikasi whitelist: ${json.error?.message || json.error || `HTTP ${res.status}`}`);
       }
     } catch (err: any) {
       setActionFeedback(`Error: Error verifikasi: ${err.message}`);
+    } finally {
+      setIsChecking(false);
     }
   };
 
@@ -197,20 +206,43 @@ export const AngelDealRoomModal: React.FC<AngelDealRoomModalProps> = ({
           <input
             type="text"
             value={targetToken}
-            onChange={(e) => setTargetToken(e.target.value)}
+            onChange={(e) => {
+              setTargetToken(e.target.value);
+              setWhitelistCheck(null);
+              setClaimSuccess(false);
+              setActionFeedback(null);
+            }}
+            placeholder="0x... (alamat token WHITELIST_PRIVATE Base)"
             className="input"
             style={{ padding: '10px', fontSize: '12px' }}
           />
         </div>
 
         {!whitelistCheck?.checked ? (
-          <button
-            onClick={handleCheckEligibility}
-            className="btn-primary"
-            style={{ width: '100%', padding: '12px', justifyContent: 'center', backgroundColor: '#9C27B0', borderColor: '#BA68C8' }}
-          >
-            <ShieldCheck size={16} /> Verify Merkle Whitelist Eligibility
-          </button>
+          <div className="flex-col gap-sm">
+            <button
+              onClick={handleCheckEligibility}
+              disabled={isChecking}
+              className="btn-primary"
+              style={{ width: '100%', padding: '12px', justifyContent: 'center', backgroundColor: '#9C27B0', borderColor: '#BA68C8' }}
+            >
+              <ShieldCheck size={16} /> {isChecking ? 'Memeriksa Merkle Proof...' : 'Verify Merkle Whitelist Eligibility'}
+            </button>
+            {actionFeedback && (
+              <div
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: '6px',
+                  fontSize: '12px',
+                  backgroundColor: 'rgba(239, 68, 68, 0.1)',
+                  border: '1px solid #EF4444',
+                  color: '#FCA5A5',
+                }}
+              >
+                {actionFeedback}
+              </div>
+            )}
+          </div>
         ) : !whitelistCheck.isEligible ? (
           <div className="flex-col gap-sm">
             <div

@@ -131,7 +131,7 @@ describe('Phase DK — Bankr Agent API Rail & Safety Guards', () => {
     expect(snapRoute).toContain('serializeGenesisSnapshotToCsv');
 
     const bankrRoute = readFileSync(join(root, 'app/api/agent/bankr-prompt/route.ts'), 'utf8');
-    expect(bankrRoute).toContain('requireActiveSession(req)');
+    expect(bankrRoute).toContain("requireCapability(req, 'TRADE_MANUALLY')");
     expect(bankrRoute).toContain('getActiveKillSwitches()');
     expect(bankrRoute).toContain('submitBankrAgentPrompt');
     expect(bankrRoute).toContain('getBankrAgentJobStatus');

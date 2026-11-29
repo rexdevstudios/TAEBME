@@ -15,6 +15,7 @@ import {
 } from '@packages/intelligence/kol-chart-overlay';
 
 const INTERVAL_MS: Record<string, number> = {
+  '1m': 60 * 1000,
   '5m': 5 * 60 * 1000,
   '15m': 15 * 60 * 1000,
   '1h': 60 * 60 * 1000,
@@ -98,7 +99,7 @@ export async function GET(req: NextRequest) {
       return NextResponse.json(
         {
           success: false,
-          error: { code: 'INVALID_INTERVAL', message: 'Supported intervals are 5m, 15m, 1h, 4h, 1d.' },
+          error: { code: 'INVALID_INTERVAL', message: 'Supported intervals are 1m, 5m, 15m, 1h, 4h, 1d.' },
           timestamp: new Date().toISOString(),
         },
         { status: 400 }
@@ -112,8 +113,16 @@ export async function GET(req: NextRequest) {
 
     let candles: PriceCandle[] = [];
     let macroSignal: any = null;
+    const activeSymbol = tokenAddress ? ticker : symbol;
+    const pool = getDbPool();
     let dexSnapshot: DexTokenSnapshot | null = null;
     let chartSource: 'BINANCE_SPOT' | 'LIVE_DEX' | 'BONDING_CURVE' | 'FALLBACK' = 'BINANCE_SPOT';
+
+    const kolSignalsPromise = loadVerifiedKolSignalsForSymbol(
+      pool,
+      activeSymbol,
+      tokenAddress || undefined
+    ).catch(() => []);
 
     if (tokenAddress.length >= 16) {
       // Token-specific chart mode (Token Portal / Bonding Curve / External DEX)
@@ -163,9 +172,10 @@ export async function GET(req: NextRequest) {
       if (candles.length === 0) {
         chartSource = 'FALLBACK';
         const now = Date.now();
+        const stepMs = INTERVAL_MS[interval] || 3600 * 1000;
         const basePrice = symbol.includes('BTC') ? 64000 : symbol.includes('ETH') ? 3400 : 1.25;
         candles = Array.from({ length: 30 }, (_, i) => {
-          const time = now - (30 - i) * 3600 * 1000;
+          const time = now - (30 - i) * stepMs;
           const variation = (Math.sin(i) * 0.02 + Math.cos(i * 0.5) * 0.01) * basePrice;
           const open = basePrice + variation;
           const close = open + (i % 2 === 0 ? 0.008 : -0.006) * basePrice;
@@ -176,8 +186,6 @@ export async function GET(req: NextRequest) {
         });
       }
     }
-
-    const activeSymbol = tokenAddress ? ticker : symbol;
 
     // 2. Read Orderbook Snapshot from Cache (Fallback default if cold)
     let orderbook = intelligenceCache.getOrderbook(activeSymbol);
@@ -217,12 +225,8 @@ export async function GET(req: NextRequest) {
       signal,
     );
 
-    // 4.5 Phase DU/DV/FI: Verified KOL Chart Overlay & Anti-Manipulation Consensus (Shared SSOT Loader)
-    const kolEntries = await loadVerifiedKolSignalsForSymbol(
-      getDbPool(),
-      activeSymbol,
-      tokenAddress || undefined
-    );
+    // 4.5 Phase DU/DV/FI: Awaited in parallel since start of handler
+    const kolEntries = await kolSignalsPromise;
 
     const aiActionHint = (tradingAnalysis as any)?.regime?.regime || (signal as any)?.action || null;
     const chartMarkers = buildCandleChartMarkers({

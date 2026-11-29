@@ -618,13 +618,22 @@ export async function ensureUserEntity(pool: Pool | PoolClient | any, actorOrWal
     return existingWallet.rows[0].user_id;
   }
 
-  if (isUsrPrefix && /^[a-f0-9]{6,16}$/i.test(cleanAddress)) {
+  // Handle synthetic SIWE session IDs: both `usr-0x12345678` and `usr-12345678`
+  if (isUsrPrefix && /^(0x)?[a-f0-9]{6,16}$/i.test(cleanAddress)) {
+    const hexPrefix = cleanAddress.startsWith('0x') ? cleanAddress : `0x${cleanAddress}`;
     const prefixMatch = await pool.query(
-      'SELECT user_id FROM wallets WHERE LOWER(address) LIKE $1 ORDER BY is_primary DESC, created_at ASC LIMIT 1',
-      [`0x${cleanAddress}%`]
+      'SELECT user_id FROM wallets WHERE LOWER(address) LIKE $1 AND LENGTH(address) >= 40 ORDER BY is_primary DESC, created_at ASC LIMIT 1',
+      [`${hexPrefix}%`]
     );
     if (prefixMatch.rows.length > 0) {
       return prefixMatch.rows[0].user_id;
+    }
+    const anyPrefixMatch = await pool.query(
+      'SELECT user_id FROM wallets WHERE LOWER(address) LIKE $1 ORDER BY LENGTH(address) DESC, is_primary DESC, created_at ASC LIMIT 1',
+      [`${hexPrefix}%`]
+    );
+    if (anyPrefixMatch.rows.length > 0) {
+      return anyPrefixMatch.rows[0].user_id;
     }
   }
 

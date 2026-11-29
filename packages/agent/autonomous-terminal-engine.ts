@@ -16,6 +16,7 @@
  */
 
 import { parseDexSettlementFromIdempotencyKey } from '../launchpad/web3-provider';
+import { isValidMarketSymbol } from '../shared/market-pairs';
 
 export interface MinimalTradeIntent {
   id: string;
@@ -119,6 +120,7 @@ export function buildTradeHistoryReTradeUrl(item: {
   quantity: number;
   stage?: string;
   idempotencyKey?: string;
+  tokenAddress?: string | null;
 }): string {
   const settlement = parseDexSettlementFromIdempotencyKey(item.idempotencyKey);
   const side: 'BUY' | 'SELL' = String(item.side || '').toUpperCase() === 'SELL' ? 'SELL' : 'BUY';
@@ -133,6 +135,7 @@ export function buildTradeHistoryReTradeUrl(item: {
       mode: 'DEX_NON_CUSTODIAL',
       rail: 'EXTERNAL_DEX_0X',
       agent: 'SNIPER',
+      tokenAddress: item.tokenAddress || null,
       chainId: settlement.chainId,
     });
   }
@@ -147,11 +150,26 @@ export function buildTradeHistoryReTradeUrl(item: {
   });
 }
 
+export interface ParsedTradingHandoffParams {
+  symbol: string | null;
+  side: 'BUY' | 'SELL' | null;
+  qty: number | null;
+  mode: TradingExecutionModeParam | null;
+  tokenAddress: string | null;
+  chainId: number | null;
+  rail: ExecutionRailId | null;
+  agent: SubAgentId | null;
+  proposalId: string | null;
+  partnerSlug?: string | null;
+  refWallet?: string | null;
+}
+
 export function parseTradingHandoffSearchParams(
   search: string | URLSearchParams
 ): ParsedTradingHandoffParams {
   const params = typeof search === 'string' ? new URLSearchParams(search) : search;
-  const rawSymbol = params.get('symbol')?.trim() || null;
+  const candidateSymbol = params.get('symbol')?.trim().toUpperCase() || null;
+  const rawSymbol = candidateSymbol && isValidMarketSymbol(candidateSymbol) ? candidateSymbol : null;
   const rawSide = params.get('side')?.trim().toUpperCase() || null;
   const side: 'BUY' | 'SELL' | null = rawSide === 'BUY' || rawSide === 'SELL' ? rawSide : null;
 
@@ -159,14 +177,16 @@ export function parseTradingHandoffSearchParams(
   const parsedQty = rawQty !== null && rawQty.trim() !== '' ? Number(rawQty) : NaN;
   const qty = Number.isFinite(parsedQty) && parsedQty > 0 ? parsedQty : null;
 
+  const rawToken = params.get('token')?.trim() || null;
+  const tokenAddress = rawToken && /^0x[a-fA-F0-9]{40}$/.test(rawToken) ? rawToken : null;
+
   const rawMode = params.get('mode')?.trim().toUpperCase() || null;
   const mode: TradingExecutionModeParam | null =
     rawMode === 'PAPER' || rawMode === 'DEX_NON_CUSTODIAL' || rawMode === 'CEX_SINGLE_SHOT'
       ? rawMode
-      : null;
-
-  const rawToken = params.get('token')?.trim() || null;
-  const tokenAddress = rawToken && /^0x[a-fA-F0-9]{40}$/.test(rawToken) ? rawToken : null;
+      : tokenAddress
+        ? 'DEX_NON_CUSTODIAL'
+        : null;
 
   const rawChain = params.get('chainId');
   const parsedChain = rawChain !== null && rawChain.trim() !== '' ? Number(rawChain) : NaN;
@@ -183,6 +203,10 @@ export function parseTradingHandoffSearchParams(
   const agent: SubAgentId | null = rawAgent && SUPPORTED_SUB_AGENTS.has(rawAgent) ? rawAgent : null;
 
   const proposalId = params.get('proposalId')?.trim() || null;
+  const rawPartner = params.get('partner')?.trim().toLowerCase() || null;
+  const partnerSlug = rawPartner && /^[a-z0-9-]{2,48}$/.test(rawPartner) ? rawPartner : null;
+  const rawRef = params.get('ref')?.trim() || null;
+  const refWallet = rawRef && /^0x[a-fA-F0-9]{40}$/.test(rawRef) ? rawRef : null;
 
   return {
     symbol: rawSymbol,
@@ -194,6 +218,8 @@ export function parseTradingHandoffSearchParams(
     rail,
     agent,
     proposalId,
+    partnerSlug,
+    refWallet,
   };
 }
 
@@ -423,6 +449,18 @@ export function buildAutonomousTerminalSnapshot(params: {
         ? 'CEX_SINGLE_SHOT'
         : 'PAPER';
     const resolvedChainId = settlement?.chainId || (cardMode === 'DEX_NON_CUSTODIAL' ? 8453 : null);
+    const normalizedBaseTicker = String(intent.symbol || '')
+      .replace(/^\$/, '')
+      .split('/')[0]
+      .replace(/(USDT|WETH|ETH|USD)$/i, '')
+      .toUpperCase();
+    const matchedLaunchToken =
+      cardMode === 'DEX_NON_CUSTODIAL'
+        ? launches.find((l) => {
+            const lt = String(l.ticker || l.symbol || '').replace(/^\$/, '').toUpperCase();
+            return Boolean(lt && lt === normalizedBaseTicker && l.contractAddress);
+          })?.contractAddress || null
+        : null;
     return {
       id: intent.id,
       symbol: intent.symbol,
@@ -446,6 +484,7 @@ export function buildAutonomousTerminalSnapshot(params: {
         mode: cardMode,
         rail,
         agent,
+        tokenAddress: matchedLaunchToken,
         chainId: resolvedChainId,
       }),
       createdAt: intent.createdAt,

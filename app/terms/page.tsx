@@ -45,8 +45,8 @@ export default function TermsAndAgreementPage() {
       num: '05',
       title: tr('Transparent Protocol Fees & Finality of On-Chain Settlement', 'Transparansi Biaya Protokol & Finalitas Pembayaran On-Chain'),
       body: tr(
-        'Protocol fees are published transparently at /transparency (including 0.50% DEX/Launchpad swap fee, 0.00018 ETH Base protocol mint fee for Free-Mint Genesis SBT, 0.005/0.012 ETH Launchpad Featured Boost, 0.005 ETH or 100 Credits Prop Cup entry, and 80/20 Signal Marketplace revenue split). All confirmed on-chain ETH payments verified to the platform treasury are final and non-refundable.',
-        'Biaya protokol dipublikasikan secara transparan di /transparency (termasuk biaya swap DEX/Launchpad 0,50%, biaya protokol Base 0,00018 ETH untuk Free-Mint Genesis SBT, Featured Boost 0,005/0,012 ETH, entry Prop Cup 0,005 ETH atau 100 Credits, serta bagi hasil Signal Marketplace 80/20). Seluruh pembayaran ETH on-chain yang telah terkonfirmasi ke treasury bersifat final dan tidak dapat dikembalikan.'
+        'Protocol fees are published transparently at /transparency (including 1.00% Bonding Curve launchpad swap fee, 0.25% 0x v2 DEX partner fee, 0.00018 ETH Base protocol mint fee for Free-Mint Genesis SBT, 0.005/0.012 ETH Launchpad Featured Boost, 0.005 ETH or 100 Credits Prop Cup entry, and 80/20 Signal Marketplace revenue split). All confirmed on-chain ETH payments verified to the platform treasury are final and non-refundable.',
+        'Biaya protokol dipublikasikan secara transparan di /transparency (termasuk biaya Bonding Curve Launchpad 1,00%, biaya partner DEX 0x v2 0,25%, biaya protokol Base 0,00018 ETH untuk Free-Mint Genesis SBT, Featured Boost 0,005/0,012 ETH, entry Prop Cup 0,005 ETH atau 100 Credits, serta bagi hasil Signal Marketplace 80/20). Seluruh pembayaran ETH on-chain yang telah terkonfirmasi ke treasury bersifat final dan tidak dapat dikembalikan.'
       ),
     },
     {

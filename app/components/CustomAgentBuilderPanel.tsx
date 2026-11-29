@@ -37,12 +37,14 @@ export function CustomAgentBuilderPanel({
   const [targetSymbols, setTargetSymbols] = useState('BTCUSDT, ETHUSDT');
   const [selectedSkills, setSelectedSkills] = useState<AgentSkillId[]>(['SKILL_CEX_TRADE', 'SKILL_DEX_SWAP']);
   const [saving, setSaving] = useState(false);
+  const [busyAgentId, setBusyAgentId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
 
-  const loadAgents = async () => {
+  const loadAgents = async (signal?: AbortSignal) => {
     if (!isConnected) return;
     try {
-      const res = await fetch('/api/agent/profiles');
+      const res = await fetch('/api/agent/profiles', { signal });
+      if (!res.ok) return;
       const json = await res.json();
       if (json?.success && json.data) {
         setAgents(json.data.agents || []);
@@ -56,7 +58,9 @@ export function CustomAgentBuilderPanel({
   };
 
   useEffect(() => {
-    loadAgents();
+    const controller = new AbortController();
+    loadAgents(controller.signal);
+    return () => controller.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isConnected]);
 
@@ -105,19 +109,51 @@ export function CustomAgentBuilderPanel({
   };
 
   const handleToggleStatus = async (agent: CustomAgentProfile) => {
+    if (busyAgentId) return;
     const nextStatus = agent.status === 'PAUSED' ? 'ACTIVE' : 'PAUSED';
-    await fetch('/api/agent/profiles', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ agentId: agent.id, status: nextStatus }),
-    });
-    await loadAgents();
+    setBusyAgentId(agent.id);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/agent/profiles', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ agentId: agent.id, status: nextStatus }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.success) {
+        setFeedback(`Notice: ${json?.error || `HTTP ${res.status}`}`);
+        return;
+      }
+      await loadAgents();
+    } catch (err: any) {
+      setFeedback(`Notice: ${err?.message || 'Failed to update status'}`);
+    } finally {
+      setBusyAgentId(null);
+    }
   };
 
-  const handleDelete = async (agentId: string) => {
-    await fetch(`/api/agent/profiles?agentId=${encodeURIComponent(agentId)}`, { method: 'DELETE' });
-    if (selectedAgentId === agentId) onSelectAgent(null);
-    await loadAgents();
+  const handleDelete = async (agentId: string, agentName?: string) => {
+    if (busyAgentId) return;
+    if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
+      const confirmed = window.confirm(`Hapus custom agent "${agentName || agentId}" secara permanen?`);
+      if (!confirmed) return;
+    }
+    setBusyAgentId(agentId);
+    setFeedback(null);
+    try {
+      const res = await fetch(`/api/agent/profiles?agentId=${encodeURIComponent(agentId)}`, { method: 'DELETE' });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.success) {
+        setFeedback(`Notice: ${json?.error || `HTTP ${res.status}`}`);
+        return;
+      }
+      if (selectedAgentId === agentId) onSelectAgent(null);
+      await loadAgents();
+    } catch (err: any) {
+      setFeedback(`Notice: ${err?.message || 'Failed to delete agent'}`);
+    } finally {
+      setBusyAgentId(null);
+    }
   };
 
   return (
@@ -334,6 +370,7 @@ export function CustomAgentBuilderPanel({
                       </button>
                       <button
                         type="button"
+                        disabled={busyAgentId === agent.id}
                         onClick={() => handleToggleStatus(agent)}
                         className="btn-secondary"
                         style={{ fontSize: '10px', padding: '4px 7px', display: 'inline-flex', alignItems: 'center', gap: '3px' }}
@@ -343,7 +380,8 @@ export function CustomAgentBuilderPanel({
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleDelete(agent.id)}
+                        disabled={busyAgentId === agent.id}
+                        onClick={() => handleDelete(agent.id, agent.name)}
                         className="btn-destructive"
                         style={{ fontSize: '10px', padding: '4px 7px' }}
                         aria-label={`Delete ${agent.name}`}

@@ -419,7 +419,7 @@ export async function loadVerifiedKolSignalsForSymbol(
   // Source 1: Executed trade intents by verified KOLs (ONCHAIN_ENTRY)
   try {
     const res = await pool.query(
-      `SELECT ti.side, ti.estimated_price, ti.created_at, w.address AS wallet_address,
+      `SELECT ti.side, ti.price, ti.created_at, w.address AS wallet_address,
               kp.twitter_handle, kp.trust_score, kp.is_verified
        FROM trade_intents ti
        JOIN wallets w ON w.user_id = ti.user_id
@@ -445,7 +445,7 @@ export async function loadVerifiedKolSignalsForSymbol(
           hasSocialProof: true,
           source: 'ONCHAIN_ENTRY',
           side: String(row.side).toUpperCase() === 'SELL' ? 'SELL' : 'BUY',
-          price: Number(row.estimated_price || 0) || undefined,
+          price: Number(row.price || 0) || undefined,
           timestampMs: new Date(row.created_at).getTime(),
           quoteText: `Verified ${String(row.side).toUpperCase() === 'SELL' ? 'SELL' : 'BUY'} execution on ${activeSymbol}`,
         });
@@ -546,6 +546,151 @@ export async function loadVerifiedKolSignalsForSymbol(
   }
 
   return kolEntries;
+}
+
+/**
+ * Batch loader for Admin KOL Consensus Dataset export (reduces 36 N+1 queries to 3).
+ */
+export async function loadVerifiedKolSignalsBatch(
+  pool: { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> } | null,
+  symbols: readonly string[]
+): Promise<Map<string, KolSignalInput[]>> {
+  const result = new Map<string, KolSignalInput[]>();
+  const normalizedPairs = symbols.map((s) => {
+    const activeSymbol = String(s || '').trim();
+    const cleanBase = activeSymbol.replace(/\/.*$/, '').replace(/USDT$/, '').toUpperCase();
+    result.set(activeSymbol, []);
+    return { activeSymbol, upperSym: activeSymbol.toUpperCase(), cleanBase };
+  });
+  if (!pool || normalizedPairs.length === 0) return result;
+
+  const [tradesRes, claimsRes, calloutsRes] = await Promise.all([
+    pool
+      .query(
+        `SELECT ti.symbol, ti.side, ti.price, ti.created_at, w.address AS wallet_address,
+                kp.twitter_handle, kp.trust_score, kp.is_verified
+         FROM trade_intents ti
+         JOIN wallets w ON w.user_id = ti.user_id
+         JOIN kol_profiles kp ON kp.user_id = ti.user_id
+         WHERE ti.status = 'EXECUTED'
+         ORDER BY ti.created_at DESC
+         LIMIT 300`
+      )
+      .catch(() => ({ rows: [] })),
+    pool
+      .query(
+        `SELECT bc.proof_url, bc.created_at, camp.title AS campaign_title, camp.required_hashtag,
+                ld.ticker, w.address AS wallet_address, kp.twitter_handle, kp.trust_score, kp.is_verified
+         FROM bounty_claims bc
+         JOIN bounty_campaigns camp ON camp.id = bc.campaign_id
+         JOIN token_launches tl ON tl.id = camp.launch_id
+         JOIN launch_drafts ld ON ld.id = tl.draft_id
+         JOIN kol_profiles kp ON kp.id = bc.kol_id
+         JOIN wallets w ON w.user_id = kp.user_id
+         WHERE bc.verification_status IN ('VERIFIED', 'APPROVED', 'SETTLED')
+         ORDER BY bc.created_at DESC
+         LIMIT 200`
+      )
+      .catch(() => ({ rows: [] })),
+    pool
+      .query(
+        `SELECT target_url, raw_content, extracted_metadata, scraped_at
+         FROM scraped_documents
+         WHERE domain = 'kol_callout'
+         ORDER BY scraped_at DESC
+         LIMIT 200`
+      )
+      .catch(() => ({ rows: [] })),
+  ]);
+
+  for (const row of tradesRes.rows || []) {
+    const rowSym = String(row.symbol || '').toUpperCase();
+    const v = isVerifiedKol({
+      walletAddress: row.wallet_address,
+      twitterHandle: row.twitter_handle,
+      trustScore: Number(row.trust_score ?? 0),
+      isVerified: row.is_verified === false ? false : undefined,
+    });
+    if (!v.verified) continue;
+    for (const target of normalizedPairs) {
+      if (rowSym === target.upperSym || (target.cleanBase && rowSym.startsWith(target.cleanBase))) {
+        const list = result.get(target.activeSymbol)!;
+        if (list.length < 25) {
+          list.push({
+            walletAddress: String(row.wallet_address),
+            handle: v.handle,
+            trustScore: Number(row.trust_score ?? 0),
+            hasSocialProof: true,
+            source: 'ONCHAIN_ENTRY',
+            side: String(row.side).toUpperCase() === 'SELL' ? 'SELL' : 'BUY',
+            price: Number(row.price || 0) || undefined,
+            timestampMs: new Date(row.created_at).getTime(),
+            quoteText: `Verified ${String(row.side).toUpperCase() === 'SELL' ? 'SELL' : 'BUY'} execution on ${target.activeSymbol}`,
+          });
+        }
+      }
+    }
+  }
+
+  for (const row of claimsRes.rows || []) {
+    const rowTicker = String(row.ticker || '').toUpperCase();
+    const v = isVerifiedKol({
+      walletAddress: row.wallet_address,
+      twitterHandle: row.twitter_handle,
+      trustScore: Number(row.trust_score ?? 0),
+      isVerified: row.is_verified === false ? false : undefined,
+    });
+    if (!v.verified) continue;
+    const safeTweet = sanitizeSafeSocialUrl(row.proof_url);
+    const tag = row.required_hashtag ? ` (${String(row.required_hashtag)})` : '';
+    for (const target of normalizedPairs) {
+      if (target.cleanBase && rowTicker === target.cleanBase) {
+        result.get(target.activeSymbol)!.push({
+          walletAddress: String(row.wallet_address),
+          handle: v.handle,
+          trustScore: Number(row.trust_score ?? 0),
+          hasSocialProof: true,
+          source: 'SOCIAL_TWEET',
+          side: 'BUY',
+          timestampMs: new Date(row.created_at).getTime(),
+          quoteText: `${String(row.campaign_title || 'Verified KOL Campaign Callout')}${tag}`,
+          ...(safeTweet ? { tweetUrl: safeTweet } : {}),
+        });
+      }
+    }
+  }
+
+  for (const row of calloutsRes.rows || []) {
+    if (!row.raw_content) continue;
+    const meta = (row.extracted_metadata && typeof row.extracted_metadata === 'object' ? row.extracted_metadata : {}) as Record<string, any>;
+    const rowMetaSym = String(meta.symbol || '').toUpperCase();
+    const v = isVerifiedKol({
+      walletAddress: String(meta.kolWallet || ''),
+      twitterHandle: meta.kolHandle || null,
+      trustScore: Number(meta.trustScore ?? 0),
+      isVerified: meta.isVerified === false ? false : undefined,
+    });
+    if (!v.verified) continue;
+    const safeTweet = sanitizeSafeSocialUrl(meta.tweetUrl || row.target_url);
+    for (const target of normalizedPairs) {
+      if (rowMetaSym === target.upperSym || (target.cleanBase && rowMetaSym === target.cleanBase)) {
+        result.get(target.activeSymbol)!.push({
+          walletAddress: String(meta.kolWallet || ''),
+          handle: v.handle,
+          trustScore: Number(meta.trust_score ?? meta.trustScore ?? 0),
+          hasSocialProof: true,
+          source: 'SOCIAL_TWEET',
+          side: String(meta.side || 'BUY').toUpperCase() === 'SELL' ? 'SELL' : 'BUY',
+          price: Number(meta.price || 0) || undefined,
+          timestampMs: new Date(row.scraped_at).getTime(),
+          quoteText: String(row.raw_content).trim().slice(0, 280),
+          ...(safeTweet ? { tweetUrl: safeTweet } : {}),
+        });
+      }
+    }
+  }
+
+  return result;
 }
 
 export interface KolEnrichedFields {

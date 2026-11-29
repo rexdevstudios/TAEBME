@@ -2,11 +2,26 @@ import { NextRequest, NextResponse } from 'next/server';
 import { SiweAuthService } from '@packages/auth/siwe';
 import { ApiResponse, WalletVerifyRequest, UserProfileResponse } from '@packages/shared/contracts/api-contracts';
 import { createSessionToken, resolveUserRoles } from '@packages/auth/session';
+import { rateLimiter } from '@packages/auth/rate-limiter';
 import { upstashRedis } from '@packages/shared/redis-client';
 import { getSiweConfig, formatRedisKey } from '@packages/shared/env-config';
 
 export async function POST(req: NextRequest) {
   try {
+    const clientIp =
+      req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
+      req.headers.get('x-real-ip')?.trim() ||
+      'unknown';
+    const rl = await rateLimiter.checkRateLimit(`auth:verify:${clientIp}`, 20, 60);
+    if (!rl.allowed) {
+      const response: ApiResponse<null> = {
+        success: false,
+        error: { code: 'RATE_LIMITED', message: 'Too many authentication verification attempts. Please wait a moment.' },
+        timestamp: new Date().toISOString(),
+      };
+      return NextResponse.json(response, { status: 429 });
+    }
+
     const body = (await req.json()) as WalletVerifyRequest;
     if (!body.walletAddress || !body.signature || !body.nonce || !body.message) {
       const response: ApiResponse<null> = {

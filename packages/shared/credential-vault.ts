@@ -33,13 +33,19 @@ export interface EncryptedVaultPayload {
 }
 
 function resolveMasterKeyBuffer(customSecret?: string): Buffer {
-  const raw =
+  const configured =
     customSecret ||
     process.env.CREDENTIAL_ENCRYPTION_KEY ||
     process.env.MASTER_VAULT_KEY ||
     process.env.SESSION_SECRET ||
-    process.env.JWT_SECRET ||
-    'poolnet-v25-byok-credential-vault-master-key';
+    process.env.JWT_SECRET;
+  const appEnv = (process.env.APP_ENV || process.env.NEXT_PUBLIC_APP_ENV || '').trim().toLowerCase();
+  if (!configured && process.env.NODE_ENV === 'production' && appEnv === 'production') {
+    throw new Error(
+      'FATAL_CONFIG_ERROR: Vault encryption key (CREDENTIAL_ENCRYPTION_KEY, MASTER_VAULT_KEY, or SESSION_SECRET) must be configured in production.'
+    );
+  }
+  const raw = configured || 'poolnet-v25-byok-credential-vault-master-key';
   return crypto.createHash('sha256').update(raw, 'utf8').digest();
 }
 
@@ -81,6 +87,24 @@ export function assertNotPrivateKeyOrMnemonic(rawInput: string): void {
  */
 export function maskApiKey(rawKey: string): string {
   const clean = (rawKey || '').trim();
+  // Never expose secret suffix on composite `apiKey:secretKey` payloads (e.g., Bybit vault)
+  if (!/^https?:\/\//i.test(clean) && clean.includes(':')) {
+    const [keyPart] = clean.split(':');
+    const cleanKey = (keyPart || '').trim();
+    if (cleanKey.length <= 6) {
+      return `${cleanKey.slice(0, 2)}••••:••••••••`;
+    }
+    return `${cleanKey.slice(0, 4)}••••${cleanKey.slice(-2)}:••••••••`;
+  }
+  // Never expose webhook path secret tokens (Discord/Telegram/Slack webhooks)
+  if (/^https?:\/\//i.test(clean)) {
+    try {
+      const parsed = new URL(clean);
+      return `${parsed.protocol}//${parsed.host}/••••`;
+    } catch {
+      return 'https://••••';
+    }
+  }
   if (clean.length <= 8) {
     return `${clean.slice(0, 2)}••••${clean.slice(-2)}`;
   }

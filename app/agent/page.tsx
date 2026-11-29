@@ -18,6 +18,7 @@ import { AiCopilotChatPanel } from '../components/AiCopilotChatPanel';
 import { OwnedWalletsAllowlistPanel } from '../components/OwnedWalletsAllowlistPanel';
 import type { CustomAgentProfile } from '@packages/agent/skill-registry';
 import type { AutoPilotPresetDraft } from '@packages/agent/signal-marketplace';
+import { formatApiErrorMessage } from '@packages/launchpad/web3-provider';
 import { TOP_LIQUID_CEX_PAIRS } from '@packages/shared/market-pairs';
 
 export default function AgentPage() {
@@ -61,7 +62,8 @@ export default function AgentPage() {
         setHighlightedPresetId(qPresetId);
       }
     }
-    fetch('/api/billing/plans')
+    const controller = new AbortController();
+    fetch('/api/billing/plans', { signal: controller.signal })
       .then((r) => r.json())
       .then((json) => {
         const w = json?.platformConfig?.aiFeatureWeights;
@@ -73,6 +75,7 @@ export default function AgentPage() {
         }
       })
       .catch(() => {});
+    return () => controller.abort();
   }, []);
 
   const handleSaveWeights = async () => {
@@ -93,9 +96,11 @@ export default function AgentPage() {
           },
         }),
       });
-      const json = await res.json();
-      if (!res.ok || !json.success) {
-        setWeightsFeedback(`Notice: Gagal menyimpan bobot (${res.status}): ${json.error || 'Forbidden / Error'}`);
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        setWeightsFeedback(
+          `Notice: Gagal menyimpan bobot (${res.status}): ${formatApiErrorMessage(json?.error, 'Forbidden / Error')}`
+        );
         return;
       }
       const saved = json.data?.aiFeatureWeights;
@@ -108,8 +113,8 @@ export default function AgentPage() {
       setWeightsFeedback(
         `OK: Bobot AI tersimpan & dinormalisasi ke PostgreSQL SSOT (On-Chain Intel ${Math.round((saved?.arkham ?? arkhamWeight) * 100)}% · Firecrawl ${Math.round((saved?.firecrawl ?? firecrawlWeight) * 100)}% · OHLCV ${Math.round((saved?.ohlcv ?? ohlcvWeight) * 100)}% · DefiLlama ${Math.round((saved?.defillama ?? defillamaWeight) * 100)}%).`
       );
-    } catch (err: any) {
-      setWeightsFeedback(`Notice: Gagal menyimpan bobot: ${err?.message || 'Network error'}`);
+    } catch (err: unknown) {
+      setWeightsFeedback(`Notice: Gagal menyimpan bobot: ${formatApiErrorMessage(err, 'Network error')}`);
     } finally {
       setWeightsSaving(false);
     }
@@ -143,16 +148,15 @@ export default function AgentPage() {
           locale,
         }),
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const json = await res.json();
-      if (json.success) {
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success) {
         setProposal(json.data);
         refreshSession().catch(() => {});
       } else {
-        setError(json.error?.message || 'Proposal generation failed');
+        setError(formatApiErrorMessage(json?.error, `Proposal generation failed (HTTP ${res.status})`));
       }
     } catch (err) {
-      setError((err as Error).message);
+      setError(formatApiErrorMessage(err, 'Proposal generation failed'));
     } finally {
       setLoading(false);
     }

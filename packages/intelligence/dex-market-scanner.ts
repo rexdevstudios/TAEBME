@@ -123,6 +123,12 @@ export async function fetchDexTokenSnapshot(
         const totalTx = buys24h + sells24h;
         const buyRatioPct = totalTx > 0 ? Math.round((buys24h / totalTx) * 100) : 50;
 
+        const safeFallbackPairUrl = `https://dexscreener.com/${encodeURIComponent(String(top?.chainId || dexNetwork))}/${encodeURIComponent(cleanAddr)}`;
+        const rawPairUrl = typeof top?.url === 'string' ? top.url.trim() : '';
+        const safePairUrl = /^https:\/\/(www\.)?dexscreener\.com\//i.test(rawPairUrl)
+          ? rawPairUrl
+          : safeFallbackPairUrl;
+
         return {
           tokenAddress: cleanAddr,
           symbol: String(top?.baseToken?.symbol || 'TOKEN').toUpperCase(),
@@ -138,8 +144,8 @@ export async function fetchDexTokenSnapshot(
           buys24h,
           sells24h,
           buyRatioPct,
-          pairUrl: String(top?.url || `https://dexscreener.com/${top?.chainId || dexNetwork}/${cleanAddr}`),
-          geckoTerminalUrl: `https://www.geckoterminal.com/${mapToGeckoNetwork(top?.chainId || dexNetwork)}/tokens/${cleanAddr}`,
+          pairUrl: safePairUrl,
+          geckoTerminalUrl: `https://www.geckoterminal.com/${encodeURIComponent(mapToGeckoNetwork(top?.chainId || dexNetwork))}/tokens/${encodeURIComponent(cleanAddr)}`,
           source: 'DEXSCREENER',
           fetchedAt: new Date().toISOString(),
         };

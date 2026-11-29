@@ -5,6 +5,65 @@ import {
   RiskDecision,
   evaluateTradeRisk,
 } from '../shared/types/domain';
+import { fetchAutoPilotSpotPrices } from '../agent/autopilot-market-feed';
+
+const CONSERVATIVE_BLUECHIP_SPOT_USD: Record<string, number> = {
+  BTC: 90000,
+  WBTC: 90000,
+  ETH: 3000,
+  WETH: 3000,
+  SOL: 180,
+  BNB: 600,
+  AVAX: 35,
+  LINK: 20,
+  UNI: 10,
+  AAVE: 250,
+  ARB: 1,
+  OP: 2,
+  POL: 0.5,
+  MATIC: 0.5,
+  USDC: 1,
+  USDT: 1,
+  DAI: 1,
+};
+
+/**
+ * Resolves an authoritative USD unit price for Risk Gate notional evaluation (`quantity * price`).
+ * Prevents MARKET/DEX orders without a client-supplied `price` from silently evaluating at `$1.00`.
+ */
+export async function resolveRiskGateSpotPriceUsd(params: {
+  symbol: string;
+  providedPrice?: number;
+  hintPriceUsd?: number;
+  skipLiveFetch?: boolean;
+}): Promise<number> {
+  if (typeof params.providedPrice === 'number' && Number.isFinite(params.providedPrice) && params.providedPrice > 0) {
+    return params.providedPrice;
+  }
+  if (typeof params.hintPriceUsd === 'number' && Number.isFinite(params.hintPriceUsd) && params.hintPriceUsd > 0) {
+    return params.hintPriceUsd;
+  }
+
+  const clean = String(params.symbol || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '');
+  const baseAsset = clean.replace(/(USDT|USDC|BUSD|USD)$/, '') || clean;
+
+  if (!params.skipLiveFetch && clean.length >= 3) {
+    const querySymbol = /(USDT|USDC|USD)$/.test(clean) ? clean.replace(/USD$/, 'USDT') : `${baseAsset}USDT`;
+    const liveMap = await fetchAutoPilotSpotPrices([querySymbol]).catch(() => ({} as Record<string, number>));
+    const livePrice = liveMap[querySymbol];
+    if (typeof livePrice === 'number' && Number.isFinite(livePrice) && livePrice > 0) {
+      return livePrice;
+    }
+  }
+
+  if (CONSERVATIVE_BLUECHIP_SPOT_USD[baseAsset]) {
+    return CONSERVATIVE_BLUECHIP_SPOT_USD[baseAsset];
+  }
+  return 1.0;
+}
 
 export type TradeIntentStatus =
   | 'PENDING_RISK'

@@ -19,11 +19,12 @@ export function AdminGenesisSnapshotPanel() {
   const [downloading, setDownloading] = useState<'csv' | 'json' | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
 
-  const loadSummary = async () => {
+  const loadSummary = async (signal?: AbortSignal) => {
     setLoading(true);
     try {
-      const res = await fetch('/api/admin/genesis-snapshot?format=json', {
+      const res = await fetch('/api/admin/genesis-snapshot?format=json&summary=1', {
         credentials: 'same-origin',
+        signal,
       });
       const json = await res.json();
       if (res.ok && json?.success && json.data) {
@@ -42,7 +43,9 @@ export function AdminGenesisSnapshotPanel() {
   };
 
   useEffect(() => {
-    loadSummary();
+    const controller = new AbortController();
+    loadSummary(controller.signal);
+    return () => controller.abort();
   }, []);
 
   const handleDownload = async (format: 'csv' | 'json') => {
@@ -116,7 +119,7 @@ export function AdminGenesisSnapshotPanel() {
         </div>
         <button
           type="button"
-          onClick={loadSummary}
+          onClick={() => loadSummary()}
           disabled={loading}
           className="btn-secondary"
           style={{ fontSize: '11px', padding: '5px 10px', display: 'inline-flex', alignItems: 'center', gap: '5px' }}

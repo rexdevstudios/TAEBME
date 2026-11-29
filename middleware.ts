@@ -55,6 +55,7 @@ const PUBLIC_GET_ONLY_PATHS = new Set([
   '/api/launchpad/bounty/claim', // GET (Merkle proof eligibility lookup) is public; POST (claim submission) requires SIWE session
   '/api/trading/token-safety', // GET (GoPlus on-chain anti-insider & honeypot report) is public read-only
   '/api/trading/wallet-risk', // GET (Free GoPlus+RPC wallet risk profiling) is public read-only
+  '/api/trading/mev-quote', // GET (Read-only MEV protection & slippage quote) is public read-only
   '/api/system/transparency', // GET (Public platform transparency & on-chain fee/treasury metrics) is public read-only
   '/api/launchpad/featured-boost', // GET (Active Launchpad Featured Boost slots) is public; POST requires SIWE session
   '/api/agent/marketplace', // GET (Copy-Trading Signal Preset Marketplace) is public; POST requires SIWE session
@@ -69,7 +70,7 @@ const SECURITY_HEADERS: Record<string, string> = {
   'X-Frame-Options':           'DENY',
   'X-XSS-Protection':          '1; mode=block',
   'Referrer-Policy':           'strict-origin-when-cross-origin',
-  'Permissions-Policy':         'camera=(), microphone=(), geolocation=()',
+  'Permissions-Policy':         'camera=(), microphone=(self), geolocation=()',
   'Strict-Transport-Security': 'max-age=63072000; includeSubDomains; preload',
 };
 

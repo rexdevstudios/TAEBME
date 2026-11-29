@@ -18,7 +18,7 @@ import {
   computeAntiManipulationKolConsensus,
   evaluateKolConsensusBacktest,
   fetchPublicSpotPricesForSymbols,
-  loadVerifiedKolSignalsForSymbol,
+  loadVerifiedKolSignalsBatch,
   serializeKolConsensusDatasetToBatchJsonl,
   serializeKolConsensusDatasetToCsv,
   type KolBacktestSummary,
@@ -48,14 +48,15 @@ export async function GET(req: NextRequest) {
     const format = (req.nextUrl.searchParams.get('format') || 'json').trim().toLowerCase();
     const pool = getDbPool();
 
-    const reports: KolConsensusReport[] = await Promise.all(
-      TOP_LIQUID_CEX_PAIRS.map(async (pair) => {
-        const signals = await loadVerifiedKolSignalsForSymbol(pool, pair.symbol);
-        return computeAntiManipulationKolConsensus({
-          tokenSymbol: pair.symbol,
-          signals,
-          isHoneypot: false,
-        });
+    const signalsBySymbol = await loadVerifiedKolSignalsBatch(
+      pool,
+      TOP_LIQUID_CEX_PAIRS.map((p) => p.symbol)
+    );
+    const reports: KolConsensusReport[] = TOP_LIQUID_CEX_PAIRS.map((pair) =>
+      computeAntiManipulationKolConsensus({
+        tokenSymbol: pair.symbol,
+        signals: signalsBySymbol.get(pair.symbol) || [],
+        isHoneypot: false,
       })
     );
 

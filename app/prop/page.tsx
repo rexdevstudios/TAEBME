@@ -8,6 +8,7 @@ import {
   type PropChallengeRecord,
 } from '@packages/trading/prop-challenge';
 import { useAuth } from '../context/AuthContext';
+import { formatApiErrorMessage, sendAndConfirmBaseEthPayment } from '@packages/launchpad/web3-provider';
 import { useLocale } from '../context/LocaleContext';
 
 interface PropApiState {
@@ -56,23 +57,18 @@ export default function PropCupPage() {
     try {
       let txHash: string | undefined;
       if (paymentMode === 'ETH' && typeof window !== 'undefined' && window.location.hostname !== 'testnet.pndigi.site') {
-        const eth = (window as any).ethereum;
-        if (!eth) {
-          setFeedback('Notice: MetaMask required to pay 0.005 ETH Base L2 entry fee.');
-          return;
-        }
-        const accounts: string[] = await eth.request({ method: 'eth_requestAccounts' });
-        const from = accounts?.[0];
-        if (!from) {
-          setFeedback('Notice: MetaMask wallet not connected.');
-          return;
-        }
         const treasury = state?.treasuryWallet || '0x0c9f4a82b5ae258e8e65ca40ac4f1abc455c34b6';
         // 0.005 ETH = 0x11c37937e08000 wei
-        txHash = await eth.request({
-          method: 'eth_sendTransaction',
-          params: [{ from, to: treasury, value: '0x11c37937e08000', gas: '0x5208' }],
+        const payRes = await sendAndConfirmBaseEthPayment({
+          to: treasury,
+          valueWeiHex: '0x11c37937e08000',
+          onStatus: (statusMsg) => setFeedback(statusMsg),
         });
+        if (!payRes.ok || !payRes.txHash) {
+          setFeedback(`Notice: ${payRes.error || 'Pembayaran Base L2 gagal atau dibatalkan.'}`);
+          return;
+        }
+        txHash = payRes.txHash;
       }
 
       const res = await fetch('/api/prop/challenge', {
@@ -81,9 +77,11 @@ export default function PropCupPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'START', paymentMode, txHash, chain: 'base-mainnet' }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok || !json.success) {
-        setFeedback(`Notice: ${json.error || 'Enrollment failed'}`);
+        setFeedback(
+          `Notice: ${formatApiErrorMessage(json.error, 'Enrollment failed')}${txHash ? ` (Tx: ${txHash})` : ''}`
+        );
         return;
       }
       setFeedback('OK: Prop Challenge activated! Trade on /trading and click Evaluate Now once you hit +8% across 3 days.');

@@ -11,6 +11,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireActiveSession } from '@packages/auth/session';
 import { defaultBillingDbAdapter } from '@packages/shared/db-pool';
+import { upstashRedis } from '@packages/shared/redis-client';
 import { getAppEnvironment } from '@packages/shared/env-config';
 import { ethStringToWei, verifyEvmNativePayment } from '@packages/launchpad/evm-verifier';
 import {
@@ -21,21 +22,50 @@ import {
 } from '@packages/billing/high-margin-revenue';
 
 export const dynamic = 'force-dynamic';
+const PUBLIC_BOOST_CACHE_KEY = 'public:featured:boosts:v1';
+const PUBLIC_BOOST_CACHE_TTL_SEC = 15;
 
 export async function GET() {
   try {
+    if (upstashRedis.isConfigured()) {
+      const cached = await upstashRedis.get<string>(PUBLIC_BOOST_CACHE_KEY).catch(() => null);
+      if (cached) {
+        const parsed = typeof cached === 'string' ? JSON.parse(cached) : cached;
+        if (upstashRedis.isConfigured()) {
+      await Promise.allSettled([
+        upstashRedis.del(PUBLIC_BOOST_CACHE_KEY),
+        upstashRedis.del('system:transparency:v4'),
+      ]);
+    }
+
+    return NextResponse.json(
+          { success: true, cached: true, data: parsed, timestamp: new Date().toISOString() },
+          {
+            status: 200,
+            headers: { 'Cache-Control': 'public, s-maxage=15, stale-while-revalidate=45' },
+          }
+        );
+      }
+    }
+
     const [activeBoosts, platformCfg] = await Promise.all([
       defaultBillingDbAdapter.getActiveFeaturedBoosts(),
       defaultBillingDbAdapter.getPlatformFeeAndRiskConfig(),
     ]);
+    const data = {
+      activeBoosts,
+      tiers: Object.values(FEATURED_BOOST_TIERS),
+      treasuryWallet: platformCfg.treasuryWallet,
+    };
+    if (upstashRedis.isConfigured()) {
+      await upstashRedis.set(PUBLIC_BOOST_CACHE_KEY, JSON.stringify(data), PUBLIC_BOOST_CACHE_TTL_SEC).catch(() => {});
+    }
+
     return NextResponse.json(
       {
         success: true,
-        data: {
-          activeBoosts,
-          tiers: Object.values(FEATURED_BOOST_TIERS),
-          treasuryWallet: platformCfg.treasuryWallet,
-        },
+        cached: false,
+        data,
         timestamp: new Date().toISOString(),
       },
       {
@@ -150,6 +180,13 @@ export async function POST(req: NextRequest) {
         { success: false, error: 'REPLAY_TX_HASH: This transaction hash has already been redeemed for a Featured Boost.', timestamp: new Date().toISOString() },
         { status: 409 }
       );
+    }
+
+    if (upstashRedis.isConfigured()) {
+      await Promise.allSettled([
+        upstashRedis.del(PUBLIC_BOOST_CACHE_KEY),
+        upstashRedis.del('system:transparency:v4'),
+      ]);
     }
 
     return NextResponse.json(

@@ -12,6 +12,7 @@ import {
   type GenesisSbtMintRecord,
 } from '@packages/billing/genesis-sbt';
 import { useAuth } from '../context/AuthContext';
+import { formatApiErrorMessage, sendAndConfirmBaseEthPayment } from '@packages/launchpad/web3-provider';
 import { useLocale } from '../context/LocaleContext';
 
 const REF_STORAGE_KEY = 'poolnet_genesis_ref_wallet';
@@ -35,10 +36,14 @@ export function GenesisSbtCard() {
   const [minting, setMinting] = useState(false);
   const [copied, setCopied] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const lastLoadedKeyRef = React.useRef<string>('');
 
-  const loadState = async () => {
+  const loadState = async (signal?: AbortSignal) => {
     try {
-      const res = await fetch('/api/gamefi/genesis-sbt', { credentials: 'same-origin' });
+      const res = await fetch('/api/gamefi/genesis-sbt', {
+        credentials: 'same-origin',
+        signal,
+      });
       const json = await res.json();
       if (json?.success && json.data) {
         setState(json.data);
@@ -60,7 +65,12 @@ export function GenesisSbtCard() {
         if (/^0x[a-fA-F0-9]{40}$/.test(saved)) setReferrer(saved);
       }
     }
-    loadState();
+    const key = `${isConnected ? '1' : '0'}:${(walletAddress || '').toLowerCase()}`;
+    if (lastLoadedKeyRef.current === key) return;
+    lastLoadedKeyRef.current = key;
+    const controller = new AbortController();
+    loadState(controller.signal);
+    return () => controller.abort();
   }, [isConnected, walletAddress]);
 
   const handleMint = async () => {
@@ -73,22 +83,17 @@ export function GenesisSbtCard() {
     try {
       let txHash: string | undefined;
       if (typeof window !== 'undefined' && window.location.hostname !== 'testnet.pndigi.site') {
-        const eth = (window as any).ethereum;
-        if (!eth) {
-          setFeedback(`Notice: MetaMask required to confirm Base L2 protocol mint fee (${GENESIS_SBT_PROTOCOL_FEE_ETH} ETH).`);
-          return;
-        }
-        const accounts: string[] = await eth.request({ method: 'eth_requestAccounts' });
-        const from = accounts?.[0];
-        if (!from) {
-          setFeedback('Notice: MetaMask wallet not connected.');
-          return;
-        }
         const treasury = state?.treasuryWallet || '0x0c9f4a82b5ae258e8e65ca40ac4f1abc455c34b6';
-        txHash = await eth.request({
-          method: 'eth_sendTransaction',
-          params: [{ from, to: treasury, value: GENESIS_SBT_PROTOCOL_FEE_WEI_HEX, gas: '0x5208' }],
+        const payRes = await sendAndConfirmBaseEthPayment({
+          to: treasury,
+          valueWeiHex: GENESIS_SBT_PROTOCOL_FEE_WEI_HEX,
+          onStatus: (statusMsg) => setFeedback(statusMsg),
         });
+        if (!payRes.ok || !payRes.txHash) {
+          setFeedback(`Notice: ${payRes.error || 'Mint dibatalkan atau gagal di MetaMask.'}`);
+          return;
+        }
+        txHash = payRes.txHash;
       }
 
       const res = await fetch('/api/gamefi/genesis-sbt', {
@@ -101,9 +106,11 @@ export function GenesisSbtCard() {
           referrerWallet: referrer || undefined,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok || !json.success) {
-        setFeedback(`Notice: ${json.error || 'Mint failed'}`);
+        setFeedback(
+          `Notice: ${formatApiErrorMessage(json.error, 'Mint failed')}${txHash ? ` (Tx: ${txHash})` : ''}`
+        );
         return;
       }
       setFeedback(

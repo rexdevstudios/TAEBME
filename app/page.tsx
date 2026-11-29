@@ -6,6 +6,7 @@ import { useAuth } from './context/AuthContext';
 import { useLocale } from './context/LocaleContext';
 import { Activity, ShieldAlert, Zap, Rocket, Award, Server, Cpu, Lock, Network, Wallet, BrainCircuit } from 'lucide-react';
 import { executeKillSwitchToggle } from './lib/kill-switch-admin-client';
+import { formatApiErrorMessage, sendAndConfirmBaseEthPayment } from '@packages/launchpad/web3-provider';
 import { LandingHeroMotion } from './components/LandingHeroMotion';
 import { GenesisSbtCard } from './components/GenesisSbtCard';
 import { CollapsibleSection } from './components/CollapsibleSection';
@@ -58,9 +59,7 @@ export default function OverviewPage() {
   const isAdminDashboardRole =
     userRole === 'SYSTEM_ADMIN' ||
     userRole === 'SUPER_ADMIN' ||
-    userRole === 'RISK_ADMIN' ||
-    userRole === 'LAUNCH_ADMIN' ||
-    userRole === 'BILLING_ADMIN';
+    userRole === 'RISK_ADMIN';
 
   const fetchAuditLogs = async (filterVal: string = auditFilter) => {
     setAuditLoading(true);
@@ -97,41 +96,49 @@ export default function OverviewPage() {
   };
 
   useEffect(() => {
+    const controller = new AbortController();
     if (isConnected) {
-      fetch('/api/launchpad/tokens')
-        .then((r) => r.json())
+      fetch('/api/launchpad/tokens', { signal: controller.signal })
+        .then((r) => (r.ok ? r.json() : null))
         .then((json) => {
-          if (json.success && Array.isArray(json.data)) {
+          if (json?.success && Array.isArray(json.data)) {
             setActiveLaunches(json.data);
           }
         })
         .catch(() => {});
 
-      fetch('/api/gamefi/profile', { credentials: 'same-origin' })
-        .then((r) => r.json())
+      fetch('/api/gamefi/profile', { credentials: 'same-origin', signal: controller.signal })
+        .then((r) => (r.ok ? r.json() : null))
         .then((json) => {
-          if (json.success && json.profile) {
+          if (json?.success && json.profile) {
             setGameFiProfile(json.profile);
           }
         })
         .catch(() => {});
     }
-    // Only fetch telemetry, audit logs & kill switch state if Admin
+    // Only fetch telemetry, audit logs & kill switch state if Admin console is active
     if (isAdminDashboardRole) {
       fetchOverview();
       fetchAuditLogs('ALL');
-      fetch('/api/admin/kill-switch')
-        .then((r) => r.json())
+      fetch('/api/admin/kill-switch', { signal: controller.signal })
+        .then((r) => (r.ok ? r.json() : null))
         .then((json) => {
-          if (json.success && json.data) {
+          if (json?.success && json.data) {
             setKillSwitchActive(Boolean(json.data.isGlobalHalted));
           }
         })
         .catch(() => {});
-      const timer = window.setInterval(fetchOverview, 5000);
-      return () => window.clearInterval(timer);
+      const timer = window.setInterval(() => {
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+        fetchOverview();
+      }, 15000);
+      return () => {
+        controller.abort();
+        window.clearInterval(timer);
+      };
     } else {
       setLoading(false);
+      return () => controller.abort();
     }
   }, [isConnected, userRole]);
 
@@ -158,25 +165,21 @@ export default function OverviewPage() {
     try {
       let txHash: string | undefined;
       if (mode === 'ONCHAIN_BOOSTED' && typeof window !== 'undefined' && window.location.hostname !== 'testnet.pndigi.site') {
-        const eth = (window as any).ethereum;
-        if (!eth) {
-          setQuestFeedback('Notice: MetaMask tidak terdeteksi untuk On-Chain Boosted Check-In (0.00008 ETH Base L2).');
-          return;
-        }
         const plansRes = await fetch('/api/billing/plans');
         const plansJson = await plansRes.json().catch(() => null);
-        const treasury = plansJson?.data?.treasuryWallet || '0x0c9f4a82b5ae258e8e65ca40ac4f1abc455c34b6';
-        const accounts: string[] = await eth.request({ method: 'eth_requestAccounts' });
-        const from = accounts?.[0];
-        if (!from) {
-          setQuestFeedback('Notice: Dompet MetaMask belum terhubung.');
+        const treasury =
+          plansJson?.platformConfig?.treasuryWallet || '0x0c9f4a82b5ae258e8e65ca40ac4f1abc455c34b6';
+        // 0.00008 ETH = 80000000000000 wei = 0x48c273950000
+        const payRes = await sendAndConfirmBaseEthPayment({
+          to: treasury,
+          valueWeiHex: '0x48c273950000',
+          onStatus: (statusMsg) => setQuestFeedback(statusMsg),
+        });
+        if (!payRes.ok || !payRes.txHash) {
+          setQuestFeedback(`Notice: ${payRes.error || 'Pembayaran on-chain gagal atau dibatalkan.'}`);
           return;
         }
-        // 0.00008 ETH = 80000000000000 wei = 0x48c273950000
-        txHash = await eth.request({
-          method: 'eth_sendTransaction',
-          params: [{ from, to: treasury, value: '0x48c273950000', gas: '0x5208' }],
-        });
+        txHash = payRes.txHash;
       }
 
       const res = await fetch('/api/gamefi/quests/complete', {
@@ -185,13 +188,17 @@ export default function OverviewPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ questId, mode, txHash, chain: 'base-mainnet' }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok || !json.success) {
-        setQuestFeedback(`Notice: Quest (${questId}): ${json.error || 'Syarat quest belum terpenuhi'}`);
+        const errText = formatApiErrorMessage(json.error, 'Syarat quest belum terpenuhi');
+        setQuestFeedback(
+          `Notice: Quest (${questId}): ${errText}${txHash ? ` (Tx terkirim: ${txHash})` : ''}`
+        );
         return;
       }
       if (json.profile) {
-        setGameFiProfile(json.profile);
+        // Merge instead of replacing so questEligibility & nftMintingStatus stay intact
+        setGameFiProfile((prev) => ({ ...(prev || {}), ...json.profile }));
       }
       const crBonus = Number(json.creditsGranted ?? 0);
       if (crBonus > 0) {
@@ -218,9 +225,11 @@ export default function OverviewPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ tier }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok || !json.success) {
-        setQuestFeedback(`Mint Voucher (${tier}): ${json.error || 'Signer / koleksi NFT belum dikonfigurasi pada environment ini.'}`);
+        setQuestFeedback(
+          `Mint Voucher (${tier}): ${formatApiErrorMessage(json.error, 'Signer / koleksi NFT belum dikonfigurasi pada environment ini.')}`
+        );
         return;
       }
       setQuestFeedback(`OK: EIP-712 Mint Voucher (${tier}) diterbitkan! Contract: ${json.voucher?.contractAddress || 'Verified'} · Nonce: ${json.voucher?.nonce || '—'}`);
@@ -351,9 +360,15 @@ export default function OverviewPage() {
 
 
   // -------------------------
-  // TRADER / CREATOR / LAUNCH_ADMIN VIEW
+  // TRADER / CREATOR / LAUNCH_ADMIN / BILLING_ADMIN / MODERATOR VIEW
   // -------------------------
-  if (userRole === 'TRADER' || userRole === 'CREATOR' || userRole === 'LAUNCH_ADMIN') {
+  if (
+    userRole === 'TRADER' ||
+    userRole === 'CREATOR' ||
+    userRole === 'LAUNCH_ADMIN' ||
+    userRole === 'BILLING_ADMIN' ||
+    userRole === 'MODERATOR'
+  ) {
     const activeTier = (planId || 'FREE').toUpperCase();
     return (
       <div className="flex-col gap-lg">

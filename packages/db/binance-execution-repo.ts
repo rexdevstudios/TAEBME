@@ -652,12 +652,18 @@ export class PostgresBinanceExecutionDbAdapter implements BinanceExecutionDbAdap
     if (candidate && /^[0-9a-fA-F]{64}$/.test(candidate.trim())) {
       return candidate.trim().toLowerCase();
     }
-    const seed =
+    const configured =
       candidate ||
       process.env.CREDENTIAL_ENCRYPTION_KEY ||
       process.env.SESSION_SECRET ||
-      process.env.JWT_SECRET ||
-      'poolnet-v25-binance-vault-master-key';
+      process.env.JWT_SECRET;
+    const appEnv = (process.env.APP_ENV || process.env.NEXT_PUBLIC_APP_ENV || '').trim().toLowerCase();
+    if (!configured && process.env.NODE_ENV === 'production' && appEnv === 'production') {
+      throw new Error(
+        'FATAL_CONFIG_ERROR: Binance vault master key (BINANCE_VAULT_MASTER_KEY, MASTER_VAULT_KEY, or SESSION_SECRET) must be configured in production.'
+      );
+    }
+    const seed = configured || 'poolnet-v25-binance-vault-master-key';
     return crypto.createHash('sha256').update(seed, 'utf8').digest('hex');
   }
 

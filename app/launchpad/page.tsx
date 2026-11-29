@@ -31,11 +31,14 @@ import { ethers } from 'ethers';
 import {
   getContractConfiguration,
   ensureBaseNetwork,
+  formatApiErrorMessage,
   getBrowserSigner,
   getLaunchpadContract,
   normalizeWeb3Error,
   getExplorerUrl,
+  sendAndConfirmBaseEthPayment,
 } from '@packages/launchpad/web3-provider';
+import { resolveEvmChainIdFromNetwork } from '@packages/intelligence/onchain-insider-guard';
 import { normalizeChainName } from '@packages/shared/token-identifier';
 import {
   filterAndSortLaunchTokens,
@@ -77,8 +80,19 @@ export default function LaunchpadPage() {
     const params = new URLSearchParams(window.location.search);
     const nameParam = params.get('name');
     const symbolParam = params.get('symbol');
+    const tokenParam = params.get('token');
+    const tabParam = params.get('tab');
     if (nameParam) setTokenName(nameParam);
     if (symbolParam) setTokenSymbol(symbolParam.toUpperCase());
+    if (tabParam && ['POOLS', 'CREATE', 'STUDIO', 'ADMIN'].includes(tabParam.toUpperCase())) {
+      setLaunchpadTab(tabParam.toUpperCase() as any);
+    } else if (nameParam || symbolParam) {
+      setLaunchpadTab('CREATE');
+    }
+    if (tokenParam && tokenParam.trim()) {
+      setTokenSearch(tokenParam.trim());
+      setLaunchpadTab('POOLS');
+    }
   }, []);
 
   const [mode, setMode] = useState<LaunchModeType>('BONDING_CURVE');
@@ -180,7 +194,7 @@ export default function LaunchpadPage() {
     }
   };
 
-  const handleFeaturedBoost24h = async (contractAddress: string, chain: string) => {
+  const handleFeaturedBoost24h = async (contractAddress: string, _chain: string) => {
     if (!isConnected) {
       setBoostFeedback('Auth: Hubungkan dompet MetaMask (SIWE) terlebih dahulu untuk mengaktifkan Featured Boost 24h.');
       return;
@@ -190,31 +204,28 @@ export default function LaunchpadPage() {
     try {
       let txHash: string | undefined;
       if (typeof window !== 'undefined' && window.location.hostname !== 'testnet.pndigi.site') {
-        const eth = (window as any).ethereum;
-        if (!eth) {
-          setBoostFeedback('Notice: MetaMask diperlukan untuk pembayaran on-chain Featured Boost 24h (0.005 ETH Base L2).');
-          return;
-        }
-        const accounts: string[] = await eth.request({ method: 'eth_requestAccounts' });
-        const from = accounts?.[0];
-        if (!from) {
-          setBoostFeedback('Notice: Dompet MetaMask belum terhubung.');
-          return;
-        }
-        // 0.005 ETH = 5000000000000000 wei = 0x11c37937e08000
-        txHash = await eth.request({
-          method: 'eth_sendTransaction',
-          params: [{ from, to: boostTreasuryWallet, value: '0x11c37937e08000', gas: '0x5208' }],
+        // 0.005 ETH = 5000000000000000 wei = 0x11c37937e08000 (Base L2 native payment)
+        const payRes = await sendAndConfirmBaseEthPayment({
+          to: boostTreasuryWallet,
+          valueWeiHex: '0x11c37937e08000',
+          onStatus: (statusMsg) => setBoostFeedback(statusMsg),
         });
+        if (!payRes.ok || !payRes.txHash) {
+          setBoostFeedback(`Notice: ${payRes.error || 'Pembayaran Base L2 gagal atau dibatalkan.'}`);
+          return;
+        }
+        txHash = payRes.txHash;
       }
       const res = await fetch('/api/launchpad/featured-boost', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ contractAddress, chain: chain || 'base-mainnet', tierId: 'BOOST_24H', txHash }),
+        body: JSON.stringify({ contractAddress, chain: 'base-mainnet', tierId: 'BOOST_24H', txHash }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok || !json.success) {
-        setBoostFeedback(`Notice: Gagal mengaktifkan Featured Boost: ${json.error || res.status}`);
+        setBoostFeedback(
+          `Notice: Gagal mengaktifkan Featured Boost: ${formatApiErrorMessage(json.error, `HTTP ${res.status}`)}${txHash ? ` (Tx: ${txHash})` : ''}`
+        );
         return;
       }
       if (Array.isArray(json.data?.activeBoosts)) {
@@ -274,8 +285,9 @@ export default function LaunchpadPage() {
         body: JSON.stringify({
           name: tokenName,
           ticker: tokenSymbol.toUpperCase(),
-          description: `Launch draft for ${tokenName} on ${mode} (${selectedChain.toUpperCase()})`,
-          imageUrl: '/token-default.svg',
+          description:
+            tokenDescription.trim() || `Launch draft for ${tokenName} on ${mode} (${selectedChain.toUpperCase()})`,
+          imageUrl: tokenImageUrl.trim() || '/token-default.svg',
           launchMode: mode,
           targetChain: selectedChain === 'base' ? 'base-mainnet' : `${selectedChain}-mainnet`,
           totalSupply: '1000000000',
@@ -354,7 +366,7 @@ export default function LaunchpadPage() {
           providerKeyId: selectedBankrKeyId,
           ...(selectedBatchBankrKeyIds.length > 1 ? { providerKeyIds: selectedBatchBankrKeyIds } : {}),
           ...(tokenDescription.trim() ? { description: tokenDescription.trim() } : {}),
-          ...(tokenImageUrl.trim() ? { imageUrl: tokenImageUrl.trim() } : {}),
+          ...(tokenImageUrl.trim() ? { image: tokenImageUrl.trim(), imageUrl: tokenImageUrl.trim() } : {}),
         }),
       });
       const json = await res.json();
@@ -625,7 +637,7 @@ export default function LaunchpadPage() {
         connectedWallet={walletAddress}
       />
 
-      {/* TAB 3: AI Brand Studio */}
+      {/* TAB 3: AI Brand Studio (kept in CREATE state cleanly; does not unmount prematurely on AI Identity) */}
       {launchpadTab === 'STUDIO' && (
         <div className="flex-col gap-md">
           <CreatorStudioPanel
@@ -635,14 +647,15 @@ export default function LaunchpadPage() {
             onApplyIdentity={(name, ticker) => {
               setTokenName(name);
               setTokenSymbol(ticker);
-              setLaunchpadTab('CREATE');
             }}
             onApplyAssets={({ name, ticker, description, imageUrl }) => {
               if (name) setTokenName(name);
               if (ticker) setTokenSymbol(ticker);
               if (description) setTokenDescription(description);
-              if (imageUrl) setTokenImageUrl(imageUrl);
-              setLaunchpadTab('CREATE');
+              if (imageUrl) {
+                setTokenImageUrl(imageUrl);
+                setLaunchpadTab('CREATE');
+              }
             }}
           />
         </div>
@@ -1415,8 +1428,8 @@ export default function LaunchpadPage() {
                     {isBankrDeploying
                       ? 'Running Bankr...'
                       : selectedBatchBankrKeyIds.length > 1
-                      ? `Simulate Fleet (${selectedBatchBankrKeyIds.length} akun · -${billingConfig.launchCostCr * selectedBatchBankrKeyIds.length} cr)`
-                      : `Simulate Bankr Launch (-${billingConfig.launchCostCr} cr)`}
+                      ? `Simulate Fleet (${selectedBatchBankrKeyIds.length} akun · Free 0 cr)`
+                      : 'Simulate Bankr Launch (Free · 0 cr)'}
                   </button>
                   <button
                     type="button"
@@ -1657,13 +1670,14 @@ export default function LaunchpadPage() {
                 </button>
               );
             })}
-            {(tokenSearch || chainFilter !== 'all' || sortMode !== 'trending') && (
+            {(tokenSearch || chainFilter !== 'all' || sortMode !== 'trending' || statusFilter !== 'all') && (
               <button
                 type="button"
                 onClick={() => {
                   setTokenSearch('');
                   setChainFilter('all');
                   setSortMode('trending');
+                  setStatusFilter('all');
                 }}
                 style={{
                   marginLeft: 'auto',
@@ -1918,17 +1932,24 @@ export default function LaunchpadPage() {
                         >
                           {boostingAddress === token.contractAddress ? '...' : tr('Boost 24h', 'Boost 24j', '置顶 24h')}
                         </button>
-                        <PinWatchlistButton
-                          pinned={isWatchlistItemPinned(8453, token.contractAddress || token.ticker)}
-                          onClick={() =>
-                            toggleWatchlistPin({
-                              symbol: token.ticker,
-                              name: token.name,
-                              chainId: 8453,
-                              address: token.contractAddress,
-                            })
-                          }
-                        />
+                        {(() => {
+                          const tokenChainId = resolveEvmChainIdFromNetwork(
+                            normalizeDiscoveryChain(token.chain)
+                          );
+                          return (
+                            <PinWatchlistButton
+                              pinned={isWatchlistItemPinned(tokenChainId, token.contractAddress || token.ticker)}
+                              onClick={() =>
+                                toggleWatchlistPin({
+                                  symbol: token.ticker,
+                                  name: token.name,
+                                  chainId: tokenChainId,
+                                  address: token.contractAddress,
+                                })
+                              }
+                            />
+                          );
+                        })()}
                       </div>
                     </div>
                     <a

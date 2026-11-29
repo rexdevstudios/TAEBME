@@ -15,21 +15,20 @@ export default function LoginPage() {
   const [hasMetaMask, setHasMetaMask] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Detect MetaMask on client (prioritizing MetaMask in multi-wallet browsers)
+  // Detect MetaMask once on mount (without overwriting manual typing)
   useEffect(() => {
     const ethereum = resolveBrowserEthereumProvider();
     if (ethereum) {
       setHasMetaMask(true);
-      // Try to check if already connected
       ethereum.request({ method: 'eth_accounts' })
         .then((accounts: string[]) => {
-          if (accounts && accounts.length > 0 && !walletAddress) {
-            setWalletAddress(accounts[0]);
+          if (accounts && accounts.length > 0) {
+            setWalletAddress((prev) => prev || accounts[0]);
           }
         })
         .catch(() => {});
     }
-  }, [walletAddress]);
+  }, []);
 
   // Primary Action: Real Dynamic MetaMask Connect & Cryptographic Sign
   const handleMetaMaskSignIn = async () => {
@@ -54,12 +53,16 @@ export default function LoginPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ walletAddress, chainType: 'EVM' }),
       });
-      const json = await res.json();
-      if (json.success && json.data) {
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success && json?.data) {
         setNonce(json.data.nonce);
         setChallengeMessage(json.data.messageToSign);
       } else {
-        setError(json.error?.message || 'Failed to request challenge');
+        const msg =
+          typeof json?.error === 'string'
+            ? json.error
+            : json?.error?.message || `Failed to request challenge (HTTP ${res.status})`;
+        setError(msg);
       }
     } catch (err) {
       setError((err as Error).message);
@@ -104,12 +107,16 @@ export default function LoginPage() {
           message: challengeMessage,
         }),
       });
-      const json = await res.json();
-      if (json.success && json.data) {
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success && json?.data) {
         setSession(json.data);
         await refreshSession();
       } else {
-        setError(json.error?.message || 'SIWE verification failed');
+        const msg =
+          typeof json?.error === 'string'
+            ? json.error
+            : json?.error?.message || `SIWE verification failed (HTTP ${res.status})`;
+        setError(msg);
       }
     } catch (err) {
       setError((err as Error).message);
@@ -191,7 +198,12 @@ export default function LoginPage() {
                 type="text"
                 placeholder="0x..."
                 value={walletAddress}
-                onChange={(e) => setWalletAddress(e.target.value)}
+                onChange={(e) => {
+                  setWalletAddress(e.target.value);
+                  setNonce(null);
+                  setChallengeMessage(null);
+                  setError(null);
+                }}
                 className="input"
                 style={{ width: '100%', padding: '12px', fontFamily: 'var(--font-mono)' }}
               />

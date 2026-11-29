@@ -327,6 +327,64 @@ async function main() {
       `Forged EIP-712 session allowance signature rejected on POST /api/agent/session-allowance (HTTP ${forgedEip712Res.status})`
     );
 
+    // -------------------------------------------------------------------------
+    // PLAYBOOK 7: Phase FY Chain Spoof, Missing-Price Risk Bypass, Bounty Hijack & Bankr IDOR
+    // -------------------------------------------------------------------------
+    console.log('\n--- [ATTACK 7: Phase FY Payment Chain Spoof, Risk Gate & IDOR Guards] ---');
+    const unsupportedChainSub = await fetch(`${BASE_URL}/api/billing/subscribe`, {
+      method: 'POST',
+      headers: attackerHeaders,
+      body: JSON.stringify({
+        planId: 'CREATOR',
+        txHash: `0x${'11'.repeat(32)}`,
+        chain: 'polygon',
+      }),
+    });
+    assert(
+      unsupportedChainSub.status === 400 || unsupportedChainSub.status === 422,
+      `Unsupported payment chain blocked on POST /api/billing/subscribe (HTTP ${unsupportedChainSub.status})`
+    );
+
+    const noPriceBtcOrder = await fetch(`${BASE_URL}/api/trading/execute`, {
+      method: 'POST',
+      headers: attackerHeaders,
+      body: JSON.stringify({
+        symbol: 'BTCUSDT',
+        side: 'BUY',
+        type: 'MARKET',
+        quantity: 100,
+        executionMode: 'PAPER',
+      }),
+    });
+    assert(
+      noPriceBtcOrder.status === 400 || noPriceBtcOrder.status === 403,
+      `Missing-price 100 BTC Risk Gate bypass blocked on POST /api/trading/execute (HTTP ${noPriceBtcOrder.status})`
+    );
+
+    const holdSpoofClaim = await fetch(`${BASE_URL}/api/launchpad/bounty/claim`, {
+      method: 'POST',
+      headers: attackerHeaders,
+      body: JSON.stringify({
+        campaignId: '00000000-0000-0000-0000-000000000999',
+        claimType: 'HOLD',
+        proofUrl: `hodl://${attacker.address}`,
+        walletAddress: attacker.address,
+      }),
+    });
+    assert(
+      holdSpoofClaim.status === 400 || holdSpoofClaim.status === 404 || holdSpoofClaim.status === 422,
+      `Spoofed HOLD claim without DB campaign blocked on POST /api/launchpad/bounty/claim (HTTP ${holdSpoofClaim.status})`
+    );
+
+    const bankrJobIdor = await fetch(`${BASE_URL}/api/agent/bankr-prompt?jobId=foreign-job-fy-check`, {
+      method: 'GET',
+      headers: attackerHeaders,
+    });
+    assert(
+      bankrJobIdor.status === 403 || bankrJobIdor.status === 404,
+      `Foreign Bankr jobId polling IDOR blocked on GET /api/agent/bankr-prompt (HTTP ${bankrJobIdor.status})`
+    );
+
     // Cleanup Victim key & sessions
     for (const kid of victimKeyIds) {
       await fetch(`${BASE_URL}/api/user/provider-keys?keyId=${encodeURIComponent(kid)}`, {

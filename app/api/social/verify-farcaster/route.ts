@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { FarcasterLensService } from '@/packages/social/farcaster-lens-service';
 import { authenticateSession } from '@/packages/auth/session';
+import { defaultBillingDbAdapter } from '@packages/shared/db-pool';
 import { ethers } from 'ethers';
 
 export const dynamic = 'force-dynamic';
@@ -55,6 +56,21 @@ export async function POST(req: NextRequest) {
         { status: isUnavailable ? 503 : 422 }
       );
     }
+
+    await defaultBillingDbAdapter
+      .createAuditLog(
+        session.user.userId,
+        'WEB3_SOCIAL_VERIFIED_FARCASTER',
+        undefined,
+        JSON.stringify({
+          platform: 'FARCASTER',
+          walletAddress: targetWallet,
+          username: verification.profile?.farcasterUsername || username || null,
+          fid: verification.profile?.farcasterFid || fid || null,
+          followersCount: verification.profile?.farcasterFollowers || 0,
+        })
+      )
+      .catch(() => {});
 
     return NextResponse.json({
       success: true,

@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { ethers } from 'ethers';
 import { ApiResponse } from '@packages/shared/contracts/api-contracts';
@@ -195,6 +196,44 @@ export async function GET(req: NextRequest) {
       provider  // B3.2.3: mandatory — fail-closed
     );
 
+    // Resolve persisted claimId & settlement status from Neon SSOT so /kol can settle on-chain claims
+    let claimId: string | null = null;
+    let isClaimed = false;
+    const claimLookupPool = getDbPool();
+    if (claimLookupPool && proofResult.isEligible) {
+      try {
+        const claimRowRes = campaignId
+          ? await claimLookupPool.query(
+              `SELECT bc.id, bc.verification_status
+               FROM bounty_claims bc
+               JOIN kol_profiles kp ON kp.id = bc.kol_id
+               JOIN wallets w ON w.user_id = kp.user_id
+               WHERE bc.campaign_id = $1::uuid AND LOWER(w.address) = LOWER($2)
+               ORDER BY bc.created_at DESC
+               LIMIT 1`,
+              [campaignId, walletAddress]
+            )
+          : await claimLookupPool.query(
+              `SELECT bc.id, bc.verification_status
+               FROM bounty_claims bc
+               JOIN bounty_campaigns camp ON camp.id = bc.campaign_id
+               JOIN token_launches tl ON tl.id = camp.launch_id
+               JOIN kol_profiles kp ON kp.id = bc.kol_id
+               JOIN wallets w ON w.user_id = kp.user_id
+               WHERE LOWER(tl.contract_address) = LOWER($1) AND LOWER(w.address) = LOWER($2)
+               ORDER BY bc.created_at DESC
+               LIMIT 1`,
+              [tokenAddress, walletAddress]
+            );
+        if (claimRowRes.rows.length > 0) {
+          claimId = String(claimRowRes.rows[0].id);
+          isClaimed = String(claimRowRes.rows[0].verification_status || '').toUpperCase() === 'SETTLED';
+        }
+      } catch {
+        // Non-blocking fallback
+      }
+    }
+
     return NextResponse.json({
       success: true,
       data: {
@@ -204,7 +243,8 @@ export async function GET(req: NextRequest) {
         tokenAmount: proofResult.tokenAmount,
         chain: (proofResult as any).chain || resolvedChain,
         isEligible: proofResult.isEligible,
-        isClaimed: false, // On-chain claimed status is verified at settlement (settle/route.ts)
+        isClaimed,
+        claimId,
         merkleRoot: proofResult.merkleRoot,
         merkleProof: proofResult.merkleProof,
         leafIndex: proofResult.leafIndex,
@@ -312,39 +352,91 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // Resolve token contract address & chain from campaign launch if not supplied
+    // Resolve authoritative campaign type, token contract address & chain strictly from Neon SSOT.
+    // NEVER allow clients to override Share & Raid campaigns with claimType='HOLD' or arbitrary ERC-20 addresses.
+    let resolvedClaimType: 'SHARE' | 'HOLD' | 'STAKE' =
+      claimType === 'HOLD' || claimType === 'STAKE' ? claimType : 'SHARE';
     let resolvedTokenAddress = tokenAddress;
     let resolvedChain = chain;
 
-    if (!resolvedTokenAddress) {
-      const pool = getDbPool();
-      if (pool) {
-        try {
-          const cRes = await pool.query(
-            `SELECT tl.contract_address, tl.chain 
-             FROM bounty_campaigns bc 
-             JOIN token_launches tl ON tl.id = bc.launch_id 
-             WHERE bc.id = $1 LIMIT 1`,
-            [campaignId]
-          );
-          if (cRes.rows.length > 0) {
-            resolvedTokenAddress = cRes.rows[0].contract_address;
-            resolvedChain = cRes.rows[0].chain;
+    const pool = getDbPool();
+    if (pool) {
+      try {
+        const cRes = await pool.query(
+          `SELECT bc.campaign_type, bc.title, tl.contract_address, tl.chain
+           FROM bounty_campaigns bc
+           LEFT JOIN token_launches tl ON tl.id = bc.launch_id
+           WHERE bc.id = $1::uuid LIMIT 1`,
+          [campaignId]
+        );
+        if (cRes.rows.length > 0) {
+          const row = cRes.rows[0];
+          const dbType = String(row.campaign_type || '').toUpperCase();
+          const titleLower = String(row.title || '').toLowerCase();
+          if (dbType === 'HOLD' || dbType === 'HODL' || titleLower.includes('hold') || titleLower.includes('hodl') || titleLower.includes('loyalty')) {
+            resolvedClaimType = 'HOLD';
+          } else if (dbType === 'STAKE' || dbType === 'STAKING' || titleLower.includes('stake') || titleLower.includes('staking') || titleLower.includes('yield')) {
+            resolvedClaimType = 'STAKE';
+          } else {
+            resolvedClaimType = 'SHARE';
           }
-        } catch {
-          // Graceful fallback
+          // Reject explicit client spoofing of HOLD/STAKE against a SHARE campaign
+          if (resolvedClaimType === 'SHARE' && (claimType === 'HOLD' || claimType === 'STAKE')) {
+            return NextResponse.json(
+              {
+                success: false,
+                error: {
+                  code: 'CLAIM_TYPE_MISMATCH',
+                  message: `Campaign ${campaignId} requires social SHARE proof and cannot be claimed as ${claimType}.`,
+                },
+                timestamp: new Date().toISOString(),
+              },
+              { status: 400 }
+            );
+          }
+          if (row.contract_address) {
+            resolvedTokenAddress = String(row.contract_address);
+          }
+          if (row.chain) {
+            resolvedChain = String(row.chain);
+          }
         }
+      } catch {
+        // Graceful fallback for non-UUID test fixtures
       }
     }
 
-    // Wire TrustEvidenceService for DB-persisted World ID anti-replay (S-01 fix).
-    // getTrustEvidenceService() returns null when DATABASE_URL is absent (dev/test),
-    // in which case BountyEscrowService falls back to in-memory safely.
+    // Wire TrustEvidenceService for DB-persisted World ID anti-replay (S-01 fix)
+    // and FirecrawlScraperService when FIRECRAWL_API_KEY is configured (AGENTS.md Rule 6).
     const trustService = getTrustEvidenceService();
-    const service = new BountyEscrowService(defaultBountyDbAdapter, undefined, trustService ?? undefined, defaultRpcManager);
+    const firecrawlKey = process.env.FIRECRAWL_API_KEY?.trim();
+    const scraper = firecrawlKey
+      ? new FirecrawlScraperService(firecrawlKey, {
+          recordScrapedDocument: async (doc) => {
+            if (pool) {
+              try {
+                const docId = crypto.randomUUID();
+                await pool.query(
+                  `INSERT INTO scraped_documents (id, target_url, domain, markdown_content, extracted_metadata, firecrawl_job_id, scraped_at)
+                   VALUES ($1, $2, $3, $4, $5::jsonb, $6, NOW())`,
+                  [docId, doc.targetUrl, doc.domain, doc.markdownContent, JSON.stringify(doc.extractedMetadata || {}), doc.firecrawlJobId]
+                );
+                return docId;
+              } catch {
+                // Non-blocking audit persistence
+              }
+            }
+            return doc.firecrawlJobId;
+          },
+          deductCredits: async () => {
+            // Platform-sponsored social proof verification
+          },
+        })
+      : undefined;
+    const service = new BountyEscrowService(defaultBountyDbAdapter, scraper, trustService ?? undefined, defaultRpcManager);
 
     const result = await service.submitAndVerifyClaim(campaignId, kol, finalProofUrl, {
-      claimType,
+      claimType: resolvedClaimType,
       tokenAddress: resolvedTokenAddress,
       chain: resolvedChain,
       walletAddress,

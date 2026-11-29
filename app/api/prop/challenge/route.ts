@@ -12,6 +12,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { authenticateSession, requireActiveSession } from '@packages/auth/session';
 import { defaultBillingDbAdapter, getDbPool } from '@packages/shared/db-pool';
+import { upstashRedis } from '@packages/shared/redis-client';
 import { getAppEnvironment } from '@packages/shared/env-config';
 import { ethStringToWei, verifyEvmNativePayment } from '@packages/launchpad/evm-verifier';
 import { isValidEvmTxHash } from '@packages/billing/high-margin-revenue';
@@ -22,23 +23,46 @@ import {
 import { notifyPublicTelegramChannelBestEffort } from '@packages/notifications/webhook-dispatcher';
 
 export const dynamic = 'force-dynamic';
+const PUBLIC_PROP_CACHE_KEY = 'public:prop:challenge:v1';
+const PUBLIC_PROP_CACHE_TTL_SEC = 15;
 
 export async function GET(req: NextRequest) {
   try {
     const session = await authenticateSession(req).catch(() => null);
+    if (!session && upstashRedis.isConfigured()) {
+      const cached = await upstashRedis.get<string>(PUBLIC_PROP_CACHE_KEY).catch(() => null);
+      if (cached) {
+        const parsed = typeof cached === 'string' ? JSON.parse(cached) : cached;
+        return NextResponse.json(
+          { success: true, cached: true, data: parsed, timestamp: new Date().toISOString() },
+          {
+            status: 200,
+            headers: { 'Cache-Control': 'public, s-maxage=15, stale-while-revalidate=45' },
+          }
+        );
+      }
+    }
+
     const [state, platformCfg] = await Promise.all([
       defaultBillingDbAdapter.getPropChallengeState(session?.walletAddress),
       defaultBillingDbAdapter.getPlatformFeeAndRiskConfig(),
     ]);
 
+    const data = {
+      rules: PROP_CHALLENGE_RULES,
+      treasuryWallet: platformCfg.treasuryWallet,
+      ...state,
+    };
+
+    if (!session && upstashRedis.isConfigured()) {
+      await upstashRedis.set(PUBLIC_PROP_CACHE_KEY, JSON.stringify(data), PUBLIC_PROP_CACHE_TTL_SEC).catch(() => {});
+    }
+
     return NextResponse.json(
       {
         success: true,
-        data: {
-          rules: PROP_CHALLENGE_RULES,
-          treasuryWallet: platformCfg.treasuryWallet,
-          ...state,
-        },
+        cached: false,
+        data,
         timestamp: new Date().toISOString(),
       },
       {
@@ -148,6 +172,10 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      if (upstashRedis.isConfigured()) {
+        await upstashRedis.del(PUBLIC_PROP_CACHE_KEY).catch(() => {});
+      }
+
       return NextResponse.json(
         { success: true, data: startRes.challenge, timestamp: new Date().toISOString() },
         { status: 201 }
@@ -169,7 +197,7 @@ export async function POST(req: NextRequest) {
       if (pool) {
         try {
           const res = await pool.query(
-            `SELECT ti.side, ti.quantity, ti.estimated_price, ti.created_at
+            `SELECT ti.symbol, ti.side, ti.quantity, ti.price, ti.created_at
              FROM trade_intents ti
              JOIN wallets w ON w.user_id = ti.user_id
              WHERE LOWER(w.address) = LOWER($1)
@@ -179,16 +207,34 @@ export async function POST(req: NextRequest) {
              LIMIT 200`,
             [session.walletAddress, active.startedAt]
           );
+          // FIFO average-entry realized PnL across paired BUY -> SELL executions (supports both profit and loss)
+          const openLots = new Map<string, { qty: number; avgPrice: number }>();
           for (const row of res.rows) {
+            const sym = String(row.symbol || 'UNKNOWN').trim().toUpperCase();
+            const side = String(row.side || '').trim().toUpperCase();
             const qty = Number(row.quantity || 0);
-            const price = Number(row.estimated_price || 0);
-            // Conservative simulated realized edge on executed paper legs (placeholder 0 if price unavailable)
-            const notional = Number.isFinite(qty * price) ? qty * price : 0;
-            const signedPnl = row.side === 'SELL' ? notional * 0.01 : 0;
-            trades.push({
-              pnlUsd: signedPnl,
-              executedAt: new Date(row.created_at).toISOString(),
-            });
+            const price = Number(row.price || 0);
+            if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(price) || price <= 0) {
+              continue;
+            }
+            const cur = openLots.get(sym) || { qty: 0, avgPrice: 0 };
+            if (side === 'BUY') {
+              const totalQty = cur.qty + qty;
+              const nextAvg = totalQty > 0 ? (cur.qty * cur.avgPrice + qty * price) / totalQty : price;
+              openLots.set(sym, { qty: totalQty, avgPrice: nextAvg });
+              trades.push({
+                pnlUsd: 0,
+                executedAt: new Date(row.created_at).toISOString(),
+              });
+            } else if (side === 'SELL') {
+              const matchedQty = Math.min(cur.qty, qty);
+              const realizedPnl = matchedQty > 0 ? (price - cur.avgPrice) * matchedQty : 0;
+              openLots.set(sym, { qty: Math.max(0, cur.qty - matchedQty), avgPrice: cur.avgPrice });
+              trades.push({
+                pnlUsd: Number.isFinite(realizedPnl) ? realizedPnl : 0,
+                executedAt: new Date(row.created_at).toISOString(),
+              });
+            }
           }
         } catch {
           // Graceful empty-trade evaluation
@@ -219,6 +265,10 @@ export async function POST(req: NextRequest) {
             rewardCredits: PROP_CHALLENGE_RULES.passRewardCredits,
           },
         });
+      }
+
+      if (upstashRedis.isConfigured()) {
+        await upstashRedis.del(PUBLIC_PROP_CACHE_KEY).catch(() => {});
       }
 
       return NextResponse.json(

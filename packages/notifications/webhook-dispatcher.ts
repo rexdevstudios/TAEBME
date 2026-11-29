@@ -43,10 +43,16 @@ const PRIVATE_HOST_PATTERNS = [
   /^192\.168\./,
   /^172\.(1[6-9]|2\d|3[0-1])\./,
   /^169\.254\./,
+  /^100\.(6[4-9]|[7-9]\d|1[0-1]\d|12[0-7])\./, // CGNAT 100.64.0.0/10
   /^0\.0\.0\.0$/,
+  /^\[?::\]?$/,
   /^\[?::1\]?$/,
+  /^\[?::ffff:/i, // IPv4-mapped IPv6 (e.g. [::ffff:127.0.0.1] / [::ffff:7f00:1])
+  /^\[?f[cd][0-9a-f]{2}:/i, // IPv6 ULA fc00::/7
+  /^\[?fe[89ab][0-9a-f]:/i, // IPv6 link-local fe80::/10
   /\.local$/i,
   /\.internal$/i,
+  /\.(nip\.io|sslip\.io|xip\.io|localtest\.me)$/i, // DNS rebinding wildcards
 ];
 
 /**
@@ -213,6 +219,7 @@ export async function dispatchOutboundAlert(params: {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
+        redirect: 'error', // Block HTTP 30x SSRF open-redirect chains to internal hosts
         signal: controller.signal,
       });
     } finally {

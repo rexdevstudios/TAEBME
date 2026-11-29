@@ -193,11 +193,18 @@ export async function POST(req: NextRequest) {
           treasuryWallet: platformCfg?.treasuryWallet,
         });
 
+        const resolvedImage =
+          typeof body?.image === 'string' && body.image.trim()
+            ? body.image.trim()
+            : typeof body?.imageUrl === 'string' && body.imageUrl.trim()
+              ? body.imageUrl.trim()
+              : undefined;
+
         const resItem = await deployTokenViaBankrApi({
           tokenName,
           tokenSymbol,
           description: typeof body?.description === 'string' ? body.description : undefined,
-          image: typeof body?.image === 'string' ? body.image : undefined,
+          image: resolvedImage,
           websiteUrl: typeof body?.websiteUrl === 'string' ? body.websiteUrl : undefined,
           tweetUrl: typeof body?.tweetUrl === 'string' ? body.tweetUrl : undefined,
           chain,
@@ -211,6 +218,20 @@ export async function POST(req: NextRequest) {
         const ok = resItem.status === 'deployed' || resItem.status === 'simulated';
         if (ok) {
           succeededCount += 1;
+          // Auto-sync deployed batch token into PostgreSQL SSOT `token_launches`
+          if (!isSimulateOnly && resItem.status === 'deployed' && resItem.tokenAddress && draftId) {
+            try {
+              await defaultDraftDbAdapter.publishLaunchDraft({
+                draftId,
+                contractAddress: resItem.tokenAddress,
+                chain: `${chain}-mainnet`,
+                txHash: resItem.txHash,
+                graduationThreshold: body?.degenMode !== false ? 2500 : 69000,
+              });
+            } catch {
+              // Non-blocking persistence for batch siblings
+            }
+          }
           if (!isSimulateOnly && resItem.status === 'deployed' && getDbPool() && launchCostCr > 0) {
             try {
               await SubscriptionsEngine.deductMeteredCredits(
@@ -337,11 +358,18 @@ export async function POST(req: NextRequest) {
       treasuryWallet: platformCfg?.treasuryWallet,
     });
 
+    const singleResolvedImage =
+      typeof body?.image === 'string' && body.image.trim()
+        ? body.image.trim()
+        : typeof body?.imageUrl === 'string' && body.imageUrl.trim()
+          ? body.imageUrl.trim()
+          : undefined;
+
     const result = await deployTokenViaBankrApi({
       tokenName,
       tokenSymbol,
       description: typeof body?.description === 'string' ? body.description : undefined,
-      image: typeof body?.image === 'string' ? body.image : undefined,
+      image: singleResolvedImage,
       websiteUrl: typeof body?.websiteUrl === 'string' ? body.websiteUrl : undefined,
       tweetUrl: typeof body?.tweetUrl === 'string' ? body.tweetUrl : undefined,
       chain,

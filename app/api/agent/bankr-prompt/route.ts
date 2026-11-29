@@ -9,13 +9,15 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server';
-import { requireActiveSession } from '@packages/auth/session';
+import { requireCapability } from '@packages/auth/session';
 import { rateLimiter } from '@packages/auth/rate-limiter';
 import {
+  defaultBillingDbAdapter,
   defaultKillSwitchDbAdapter,
   defaultProviderKeyVaultAdapter,
   listUserOwnedWallets,
 } from '@packages/shared/db-pool';
+import { upstashRedis } from '@packages/shared/redis-client';
 import {
   getBankrAgentJobStatus,
   submitBankrAgentPrompt,
@@ -24,6 +26,27 @@ import {
 import { validateOwnedWalletTransferPrompt } from '@packages/agent/copilot-engine';
 
 export const dynamic = 'force-dynamic';
+
+const inMemoryBankrJobOwners = new Map<string, string>();
+
+async function recordBankrJobOwner(jobId: string, walletAddress: string): Promise<void> {
+  const normWallet = walletAddress.trim().toLowerCase();
+  inMemoryBankrJobOwners.set(jobId, normWallet);
+  if (upstashRedis.isConfigured()) {
+    await upstashRedis.set(`bankr:job-owner:${jobId}`, normWallet, 86400).catch(() => {});
+  }
+}
+
+async function verifyBankrJobOwner(jobId: string, walletAddress: string): Promise<boolean> {
+  const normWallet = walletAddress.trim().toLowerCase();
+  const memOwner = inMemoryBankrJobOwners.get(jobId);
+  if (memOwner) return memOwner === normWallet;
+  if (upstashRedis.isConfigured()) {
+    const redisOwner = await upstashRedis.get<string>(`bankr:job-owner:${jobId}`).catch(() => null);
+    if (redisOwner) return String(redisOwner).trim().toLowerCase() === normWallet;
+  }
+  return false;
+}
 
 async function resolveUserBankrApiKey(walletAddress: string, providerKeyId?: string): Promise<string | undefined> {
   if (!providerKeyId || providerKeyId === 'PLATFORM_DEFAULT') return undefined;
@@ -53,10 +76,10 @@ export async function POST(req: NextRequest) {
 
     let session;
     try {
-      session = await requireActiveSession(req);
+      session = await requireCapability(req, 'TRADE_MANUALLY');
     } catch (authErr: unknown) {
       const msg = authErr instanceof Error ? authErr.message : String(authErr);
-      const isForbidden = msg.includes('AUTH_ACCOUNT_');
+      const isForbidden = msg.includes('AUTH_ACCOUNT_') || msg.includes('RBAC_FORBIDDEN');
       return NextResponse.json(
         {
           success: false,
@@ -69,8 +92,18 @@ export async function POST(req: NextRequest) {
 
     const activeKillSwitches = await defaultKillSwitchDbAdapter.getActiveKillSwitches().catch(() => []);
     const blockedSwitch = activeKillSwitches.find((ks) => {
+      if (!ks.isActive) return false;
       const scope = String(ks.scope || '').toUpperCase();
-      return ks.isActive && (scope === 'GLOBAL' || scope === 'TRADING' || scope === 'AGENT');
+      if (scope === 'GLOBAL' || scope === 'TRADING' || scope === 'AGENT') return true;
+      if (
+        scope === 'USER' &&
+        ks.targetId &&
+        (ks.targetId.toLowerCase() === session.user.userId.toLowerCase() ||
+          ks.targetId.toLowerCase() === session.walletAddress.toLowerCase())
+      ) {
+        return true;
+      }
+      return false;
     });
     if (blockedSwitch) {
       return NextResponse.json(
@@ -137,12 +170,29 @@ export async function POST(req: NextRequest) {
           { status: 404 }
         );
       }
+    } else {
+      // Prevent FREE accounts from draining the shared platform BANKR_API_KEY
+      const userPlan = await defaultBillingDbAdapter.getUserPlan(session.walletAddress).catch(() => 'FREE' as const);
+      if (userPlan === 'FREE') {
+        return NextResponse.json(
+          {
+            success: false,
+            error: 'BYOK_OR_UPGRADE_REQUIRED: Select your own BYOK Bankr Vault key or upgrade to CREATOR/TRADER/AGENT to use the shared Bankr rail.',
+            timestamp: new Date().toISOString(),
+          },
+          { status: 403 }
+        );
+      }
     }
 
     const result = await submitBankrAgentPrompt({
       prompt: check.sanitizedPrompt,
       apiKeyOverride,
     });
+
+    if (result.jobId) {
+      await recordBankrJobOwner(result.jobId, session.walletAddress);
+    }
 
     const ok = result.status === 'pending' || result.status === 'completed';
     return NextResponse.json(
@@ -168,12 +218,21 @@ export async function POST(req: NextRequest) {
 
 export async function GET(req: NextRequest) {
   try {
+    const ip = req.headers.get('x-forwarded-for') || '127.0.0.1';
+    const rl = await rateLimiter.checkRateLimit(`ratelimit:bankr:job:${ip}`, 30, 60);
+    if (!rl.allowed) {
+      return NextResponse.json(
+        { success: false, error: 'TOO_MANY_REQUESTS: Bankr job polling rate limit exceeded', timestamp: new Date().toISOString() },
+        { status: 429 }
+      );
+    }
+
     let session;
     try {
-      session = await requireActiveSession(req);
+      session = await requireCapability(req, 'TRADE_MANUALLY');
     } catch (authErr: unknown) {
       const msg = authErr instanceof Error ? authErr.message : String(authErr);
-      const isForbidden = msg.includes('AUTH_ACCOUNT_');
+      const isForbidden = msg.includes('AUTH_ACCOUNT_') || msg.includes('RBAC_FORBIDDEN');
       return NextResponse.json(
         {
           success: false,
@@ -193,9 +252,24 @@ export async function GET(req: NextRequest) {
       );
     }
 
+    // Anti-IDOR: Verify the authenticated wallet owns the jobId (or uses their own BYOK key)
     let apiKeyOverride: string | undefined;
     if (providerKeyId && providerKeyId !== 'PLATFORM_DEFAULT') {
       apiKeyOverride = await resolveUserBankrApiKey(session.walletAddress, providerKeyId).catch(() => undefined);
+      if (!apiKeyOverride) {
+        return NextResponse.json(
+          { success: false, error: 'BYOK_KEY_NOT_FOUND: Selected Bankr key is not owned by your wallet.', timestamp: new Date().toISOString() },
+          { status: 404 }
+        );
+      }
+    } else {
+      const isOwner = await verifyBankrJobOwner(jobId, session.walletAddress);
+      if (!isOwner) {
+        return NextResponse.json(
+          { success: false, error: 'FORBIDDEN_JOB_ACCESS: You can only poll Bankr jobs created by your own wallet.', timestamp: new Date().toISOString() },
+          { status: 403 }
+        );
+      }
     }
 
     const result = await getBankrAgentJobStatus({ jobId, apiKeyOverride });

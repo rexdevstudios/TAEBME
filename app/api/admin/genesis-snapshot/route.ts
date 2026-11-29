@@ -36,6 +36,7 @@ export async function GET(req: NextRequest) {
     }
 
     const format = (req.nextUrl.searchParams.get('format') || 'json').trim().toLowerCase();
+    const summaryOnly = req.nextUrl.searchParams.get('summary') === '1';
     const records = await defaultBillingDbAdapter.getAllGenesisSbtRecords();
 
     if (format === 'csv') {
@@ -50,7 +51,7 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    const whitelist = buildGenesisMerkleWhitelist(records);
+    const whitelist = summaryOnly ? [] : buildGenesisMerkleWhitelist(records);
     return NextResponse.json(
       {
         success: true,

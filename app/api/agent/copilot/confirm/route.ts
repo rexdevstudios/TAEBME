@@ -22,7 +22,12 @@ import {
   listUserOwnedWallets,
   saveTradeIntent,
 } from '@packages/shared/db-pool';
-import { computeEffectiveUserRiskLimits } from '@packages/billing/subscriptions-engine';
+import {
+  annotateKeysWithQuotaStatus,
+  computeEffectiveUserRiskLimits,
+  computeEffectiveVaultCapacity,
+} from '@packages/billing/subscriptions-engine';
+import { TradingRiskGate, resolveRiskGateSpotPriceUsd } from '@packages/trading/risk-gate';
 import {
   submitBankrAgentPrompt,
   validateBankrAgentPromptInput,
@@ -66,10 +71,29 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const body = await req.json().catch(() => ({}));
+    const draft = body?.actionDraft as CopilotActionDraft | undefined;
+    const rawSelected = Array.isArray(body?.selectedAccounts) ? (body.selectedAccounts as SelectedAccountInput[]) : [];
+
+    if (!draft || !draft.kind || !draft.symbol) {
+      return NextResponse.json(
+        { success: false, error: 'INVALID_DRAFT: actionDraft is required.', timestamp: new Date().toISOString() },
+        { status: 400 }
+      );
+    }
+
     const activeKillSwitches = await defaultKillSwitchDbAdapter.getActiveKillSwitches().catch(() => []);
     const blockedSwitch = activeKillSwitches.find((ks) => {
+      if (!ks.isActive) return false;
       const scope = String(ks.scope || '').toUpperCase();
-      return ks.isActive && (scope === 'GLOBAL' || scope === 'TRADING' || scope === 'AGENT');
+      if (scope === 'GLOBAL' || scope === 'TRADING' || scope === 'AGENT') return true;
+      if (scope === 'USER' && ks.targetId && (ks.targetId.toLowerCase() === auth.user.userId.toLowerCase() || ks.targetId.toLowerCase() === auth.walletAddress.toLowerCase())) {
+        return true;
+      }
+      if (scope === 'TOKEN' && ks.targetId && draft.symbol.toUpperCase().includes(ks.targetId.toUpperCase())) {
+        return true;
+      }
+      return false;
     });
     if (blockedSwitch) {
       return NextResponse.json(
@@ -82,23 +106,16 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const body = await req.json().catch(() => ({}));
-    const draft = body?.actionDraft as CopilotActionDraft | undefined;
-    const rawSelected = Array.isArray(body?.selectedAccounts) ? (body.selectedAccounts as SelectedAccountInput[]) : [];
-
-    if (!draft || !draft.kind || !draft.symbol) {
-      return NextResponse.json(
-        { success: false, error: 'INVALID_DRAFT: actionDraft is required.', timestamp: new Date().toISOString() },
-        { status: 400 }
-      );
-    }
-
-    // Defense-in-depth 3-Zone Transfer Allowlist Guard (Phase EF/EG)
+    // Defense-in-depth 3-Zone Transfer Allowlist Guard (Phase EF/EG/FY)
+    let isEffectiveTransfer = draft.kind === 'TRANSFER_OWNED';
     if (draft.kind === 'TRANSFER_OWNED' || draft.kind === 'BANKR_PROMPT') {
       const ownedRecords = await listUserOwnedWallets(auth.walletAddress).catch(() => []);
       const ownedAddresses =
         ownedRecords.length > 0 ? ownedRecords.map((w) => w.address) : [auth.walletAddress.toLowerCase()];
       const transferGuard = validateOwnedWalletTransferPrompt(String(draft.bankrPrompt || ''), ownedAddresses);
+      if (transferGuard.isTransferCommand) {
+        isEffectiveTransfer = true;
+      }
       if (!transferGuard.allowed) {
         return NextResponse.json(
           {
@@ -112,6 +129,19 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    // Re-parse USD amounts inside bankrPrompt server-side so tampered client `amountUsd: 1` cannot bypass caps
+    let authoritativeAmountUsd = Number(draft.amountUsd || 0);
+    if (typeof draft.bankrPrompt === 'string' && draft.bankrPrompt.trim()) {
+      const promptUsdMatches = Array.from(draft.bankrPrompt.matchAll(/\$\s*([0-9][0-9,]*(?:\.[0-9]+)?)|([0-9][0-9,]*(?:\.[0-9]+)?)\s*(?:usdc|usdt|usd|dai)\b/gi));
+      for (const m of promptUsdMatches) {
+        const rawNum = (m[1] || m[2] || '').replace(/,/g, '');
+        const parsed = Number(rawNum);
+        if (Number.isFinite(parsed) && parsed > authoritativeAmountUsd) {
+          authoritativeAmountUsd = parsed;
+        }
+      }
+    }
+
     const selected = rawSelected
       .filter(
         (a) =>
@@ -122,15 +152,24 @@ export async function POST(req: NextRequest) {
       )
       .slice(0, 15);
 
-    const [platformCfg, entitlement, userPlanId, userPolicy, used24hTransferUsd] = await Promise.all([
-      defaultBillingDbAdapter.getPlatformFeeAndRiskConfig().catch(() => null),
-      defaultBillingDbAdapter.getUserEntitlement(auth.user.userId).catch(() => ({ planId: 'FREE', hasLiveTrading: false })),
-      defaultBillingDbAdapter.getUserPlan(auth.walletAddress).catch(() => 'FREE' as const),
-      defaultBillingDbAdapter.getUserRiskPolicy(auth.walletAddress).catch(() => null),
-      draft.kind === 'TRANSFER_OWNED'
-        ? getUser24hOwnedTransferUsd(auth.walletAddress).catch(() => 0)
-        : Promise.resolve(0),
-    ]);
+    const [platformCfg, entitlement, userPlanId, userPolicy, riskExposure24h, userAddons, used24hTransferUsd] =
+      await Promise.all([
+        defaultBillingDbAdapter.getPlatformFeeAndRiskConfig().catch(() => null),
+        defaultBillingDbAdapter.getUserEntitlement(auth.user.userId).catch(() => ({ planId: 'FREE', hasLiveTrading: false })),
+        defaultBillingDbAdapter.getUserPlan(auth.walletAddress).catch(() => 'FREE' as const),
+        defaultBillingDbAdapter.getUserRiskPolicy(auth.walletAddress).catch(() => null),
+        defaultBillingDbAdapter.getUser24hRiskExposure(auth.user.userId).catch(() => ({
+          currentDailyLossUsd: 0,
+          currentOpenPositions: 0,
+        })),
+        defaultBillingDbAdapter.getUserAddonSlots(auth.walletAddress).catch(() => ({
+          bankrExtraSlots: 0,
+          binanceExtraSlots: 0,
+        })),
+        isEffectiveTransfer
+          ? getUser24hOwnedTransferUsd(auth.walletAddress).catch(() => 0)
+          : Promise.resolve(0),
+      ]);
 
     const effectiveLimits = computeEffectiveUserRiskLimits({
       planId: userPlanId,
@@ -138,11 +177,28 @@ export async function POST(req: NextRequest) {
       platformGlobalCap: platformCfg,
     });
 
+    if (effectiveLimits.allowedSymbols.length > 0 && draft.kind !== 'TRANSFER_OWNED') {
+      const normalizedTarget = draft.symbol.replace('/', '').toUpperCase();
+      const matched = effectiveLimits.allowedSymbols.some(
+        (allowed) => allowed.replace('/', '').toUpperCase() === normalizedTarget
+      );
+      if (!matched) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: `SYMBOL_NOT_WHITELISTED: Symbol "${draft.symbol}" is outside your allowedSymbols policy.`,
+            timestamp: new Date().toISOString(),
+          },
+          { status: 400 }
+        );
+      }
+    }
+
     const exposure = computeMultiAccountExposureCheck({
-      amountUsdPerAccount: Number(draft.amountUsd || 0),
+      amountUsdPerAccount: authoritativeAmountUsd,
       selectedCount: selected.length,
       maxOrderValueUsd: effectiveLimits.maxOrderValueUsd,
-      maxDailyLossUsd: Math.max(effectiveLimits.maxDailyLossUsd, effectiveLimits.maxOrderValueUsd * 2),
+      maxDailyLossUsd: effectiveLimits.maxDailyLossUsd,
     });
 
     if (!exposure.ok) {
@@ -152,7 +208,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (draft.kind === 'TRANSFER_OWNED') {
+    if (isEffectiveTransfer) {
       const dailyCapUsd = Math.max(
         effectiveLimits.maxDailyLossUsd,
         Math.round(effectiveLimits.maxOrderValueUsd * 2 * 100) / 100
@@ -186,6 +242,43 @@ export async function POST(req: NextRequest) {
 
     const stage: 'PAPER' | 'TESTNET' | 'LIVE' = entitlement.hasLiveTrading ? 'TESTNET' : 'PAPER';
     const tsBucket = Math.floor(Date.now() / 1000);
+    const effectiveVaultCap = computeEffectiveVaultCapacity(userPlanId, userAddons);
+
+    // Pre-fetch Bybit & Binance vault metadata once (eliminates N+1 inside loop & enables soft-freeze checks)
+    const [bybitKeysRaw, binanceRowsRaw, resolvedSpotPrice] = await Promise.all([
+      selected.some((s) => s.rail === 'BYBIT')
+        ? defaultProviderKeyVaultAdapter.listKeys(auth.walletAddress, 'BYBIT').catch(() => [])
+        : Promise.resolve([]),
+      selected.some((s) => s.rail === 'BINANCE') && pool
+        ? pool
+            .query(
+              'SELECT id, environment, key_permissions, is_default, created_at FROM binance_credentials WHERE user_id = $1 AND is_active = true ORDER BY is_default DESC, created_at ASC',
+              [auth.user.userId]
+            )
+            .then((r) => r.rows)
+            .catch(() => [])
+        : Promise.resolve([]),
+      draft.kind !== 'BANKR_PROMPT' && draft.kind !== 'TRANSFER_OWNED'
+        ? resolveRiskGateSpotPriceUsd({
+            symbol: draft.symbol,
+            providedPrice: draft.orderType === 'LIMIT' ? draft.limitPrice : undefined,
+          })
+        : Promise.resolve(1.0),
+    ]);
+
+    const annotatedBinance = annotateKeysWithQuotaStatus(
+      binanceRowsRaw.map((r: any) => ({
+        id: String(r.id),
+        environment: (String(r.environment || 'TESTNET').toUpperCase() === 'MAINNET' ? 'MAINNET' : 'TESTNET') as 'TESTNET' | 'MAINNET',
+        isDefault: Boolean(r.is_default),
+        createdAt: String(r.created_at || new Date().toISOString()),
+        keyPermissions: r.key_permissions,
+      })),
+      {
+        maxActive: effectiveVaultCap.maxBinanceAccounts,
+        allowMainnet: effectiveVaultCap.allowMainnetBinance,
+      }
+    );
 
     for (const acct of selected) {
       if (draft.kind === 'BANKR_PROMPT' || draft.kind === 'TRANSFER_OWNED') {
@@ -229,36 +322,77 @@ export async function POST(req: NextRequest) {
           continue;
         }
 
-        // Strict Anti-IDOR ownership verification per account (PAPER_SIM is virtual & scoped strictly to auth.user.userId)
+        // Strict Anti-IDOR + Soft-Freeze + Withdrawal-Disabled check per account
         let owned = acct.rail === 'PAPER_SIM' && acct.id === 'paper-sim-default';
-        if (acct.rail === 'BINANCE' && pool) {
-          const check = await pool
-            .query('SELECT id FROM binance_credentials WHERE id = $1 AND user_id = $2 AND is_active = true LIMIT 1', [
-              acct.id,
-              auth.user.userId,
-            ])
-            .catch(() => ({ rows: [] }));
-          owned = check.rows.length > 0;
+        let frozenReason: string | null = null;
+        if (acct.rail === 'BINANCE') {
+          const matched = annotatedBinance.find((k) => k.id === acct.id);
+          owned = Boolean(matched);
+          if (matched && matched.quotaStatus !== 'ACTIVE') {
+            frozenReason = `Account frozen (${matched.quotaStatus}).`;
+          } else if (matched && (matched as any).keyPermissions?.withdraw === true) {
+            frozenReason = 'WITHDRAWAL_ENABLED_ON_EXCHANGE: Disable withdrawals on Binance key first.';
+          }
         } else if (acct.rail === 'BYBIT') {
-          const keys = await defaultProviderKeyVaultAdapter.listKeys(auth.walletAddress, 'BYBIT').catch(() => []);
-          owned = keys.some((k) => k.id === acct.id);
+          owned = bybitKeysRaw.some((k) => k.id === acct.id);
         }
 
         if (!owned) {
           results.push({ accountId: acct.id, rail: acct.rail, status: 'REJECTED', detail: 'Account not found or not owned by wallet.' });
           continue;
         }
+        if (frozenReason) {
+          results.push({ accountId: acct.id, rail: acct.rail, status: 'REJECTED', detail: frozenReason });
+          continue;
+        }
 
         const effectiveStage: 'PAPER' | 'TESTNET' | 'LIVE' = acct.rail === 'PAPER_SIM' ? 'PAPER' : stage;
+        const unitPriceUsd = resolvedSpotPrice > 0 ? resolvedSpotPrice : 1.0;
+        const assetQuantity = Number((authoritativeAmountUsd / unitPriceUsd).toFixed(8));
         const idempotencyKey = `copilot:${acct.rail.toLowerCase()}:${acct.id.slice(0, 8)}:${draft.symbol}:${draft.side}:${tsBucket}`;
+
+        // Enforce deterministic TradingRiskGate per account intent (AGENTS.md Rule 5)
+        const { decision: riskDecision } = TradingRiskGate.evaluateIntent(
+          {
+            userId: auth.user.userId,
+            stage: effectiveStage,
+            symbol: draft.symbol,
+            side: draft.side,
+            type: draft.orderType === 'LIMIT' ? 'LIMIT' : 'MARKET',
+            quantity: assetQuantity,
+            price: unitPriceUsd,
+            maxSlippagePct: effectiveLimits.maxSlippagePct,
+            idempotencyKey,
+          },
+          {
+            maxOrderValueUsd: effectiveLimits.maxOrderValueUsd,
+            maxDailyLossUsd: effectiveLimits.maxDailyLossUsd,
+            currentDailyLossUsd: riskExposure24h.currentDailyLossUsd,
+            maxOpenPositions: 5,
+            currentOpenPositions: riskExposure24h.currentOpenPositions,
+          },
+          entitlement,
+          activeKillSwitches
+        );
+
+        if (!riskDecision.isApproved) {
+          results.push({
+            accountId: acct.id,
+            rail: acct.rail,
+            status: 'REJECTED',
+            detail: `RISK_REJECTED: ${riskDecision.reason || 'Blocked by Risk Gate'}`,
+          });
+          continue;
+        }
+
         const intentId = await saveTradeIntent({
           userId: auth.user.userId,
           stage: effectiveStage,
           symbol: draft.symbol,
           side: draft.side,
           type: draft.orderType === 'LIMIT' ? 'LIMIT' : 'MARKET',
-          quantity: Number(draft.amountUsd),
-          price: draft.orderType === 'LIMIT' ? draft.limitPrice : undefined,
+          quantity: assetQuantity,
+          price: unitPriceUsd,
           idempotencyKey,
           status: 'APPROVED',
           riskDecisionReason: `COPILOT_CONFIRMED:${acct.rail}:${acct.id.slice(0, 8)}`,
@@ -269,7 +403,7 @@ export async function POST(req: NextRequest) {
           rail: acct.rail,
           status: 'QUEUED',
           referenceId: intentId,
-          detail: `${draft.orderType} ${draft.side} ${draft.symbol} ($${draft.amountUsd}${draft.limitPrice ? ` @ $${draft.limitPrice}` : ''}) queued [${effectiveStage}]`,
+          detail: `${draft.orderType} ${draft.side} ${assetQuantity} ${draft.symbol} (~$${authoritativeAmountUsd}${draft.limitPrice ? ` @ $${draft.limitPrice}` : ''}) queued [${effectiveStage}]`,
         });
       }
     }

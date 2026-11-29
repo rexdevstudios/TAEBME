@@ -12,7 +12,9 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { requireActiveSession } from '@packages/auth/session';
+import { rateLimiter } from '@packages/auth/rate-limiter';
 import { SubscriptionsEngine, type PlanId } from '@packages/billing/subscriptions-engine';
+import { computeRequiredPlanWei } from '@packages/billing/high-margin-revenue';
 import { defaultBillingDbAdapter } from '@packages/shared/db-pool';
 import { getAppEnvironment } from '@packages/shared/env-config';
 import { verifyEvmNativePayment } from '@packages/launchpad/evm-verifier';
@@ -35,6 +37,18 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const rl = await rateLimiter.checkRateLimit(
+      `billing:subscribe:${session.walletAddress.toLowerCase()}`,
+      10,
+      60
+    );
+    if (!rl.allowed) {
+      return NextResponse.json(
+        { success: false, error: 'RATE_LIMITED: Too many subscription attempts. Please retry shortly.', timestamp: new Date().toISOString() },
+        { status: 429 }
+      );
+    }
+
     const body = await req.json().catch(() => ({}));
     const rawPlan = typeof body?.planId === 'string' ? body.planId.trim().toUpperCase() : '';
     if (!VALID_PLANS.has(rawPlan as PlanId)) {
@@ -46,13 +60,14 @@ export async function POST(req: NextRequest) {
 
     const planId = rawPlan as PlanId;
     const txHash = typeof body?.txHash === 'string' ? body.txHash.trim() : '';
-    const chain = typeof body?.chain === 'string' ? body.chain.trim() : 'base-mainnet';
+    const chain = typeof body?.chain === 'string' && body.chain.trim() ? body.chain.trim() : 'base-mainnet';
     const appEnv = getAppEnvironment();
 
     const discounts = await defaultBillingDbAdapter.getPlanDiscounts().catch(() => null);
     const activeDiscountPct = Number(discounts?.[planId]?.discountPct ?? 0);
+    const monthBucket = new Date().toISOString().slice(0, 7); // YYYY-MM monthly idempotency window
 
-    let referenceId = 'free-tier-activation';
+    let referenceId = `free-tier-activation:${monthBucket}`;
 
     if (planId !== 'FREE' && activeDiscountPct < 100) {
       if (txHash) {
@@ -63,12 +78,13 @@ export async function POST(req: NextRequest) {
           );
         }
         const platformCfg = await defaultBillingDbAdapter.getPlatformFeeAndRiskConfig();
+        const requiredWei = computeRequiredPlanWei(planId, activeDiscountPct);
         const paymentCheck = await verifyEvmNativePayment({
           txHash,
           chain,
           expectedFrom: session.walletAddress,
           expectedTo: platformCfg.treasuryWallet,
-          minValueWei: BigInt(1),
+          minValueWei: requiredWei,
         });
         if (paymentCheck.status !== 'confirmed') {
           return NextResponse.json(
@@ -89,7 +105,7 @@ export async function POST(req: NextRequest) {
         }
         referenceId = txHash;
       } else if (appEnv === 'testnet' || process.env.NODE_ENV !== 'production') {
-        referenceId = `testnet-grant-${Date.now()}`;
+        referenceId = `testnet-grant:${planId}:${monthBucket}`;
       } else {
         return NextResponse.json(
           {
@@ -101,15 +117,23 @@ export async function POST(req: NextRequest) {
         );
       }
     } else if (planId !== 'FREE' && activeDiscountPct >= 100) {
-      referenceId = `promo-100pct-${Date.now()}`;
+      referenceId = `promo-100pct:${planId}:${monthBucket}`;
     }
 
-    await SubscriptionsEngine.grantMonthlyPlanCredits(
+    const alreadyGrantedThisCycle = await defaultBillingDbAdapter.hasLedgerReference(
       session.walletAddress,
-      planId,
-      referenceId,
-      defaultBillingDbAdapter
+      referenceId
     );
+    if (alreadyGrantedThisCycle) {
+      await defaultBillingDbAdapter.updateUserSubscription(session.walletAddress, planId, referenceId);
+    } else {
+      await SubscriptionsEngine.grantMonthlyPlanCredits(
+        session.walletAddress,
+        planId,
+        referenceId,
+        defaultBillingDbAdapter
+      );
+    }
 
     const newBalance = await defaultBillingDbAdapter.getUserCreditBalance(session.walletAddress);
 
@@ -119,6 +143,7 @@ export async function POST(req: NextRequest) {
         planId,
         credits: newBalance,
         referenceId,
+        alreadyGrantedThisCycle,
         unlockedCreatorRole: planId === 'CREATOR' || planId === 'AGENT',
       },
       timestamp: new Date().toISOString(),

@@ -29,11 +29,18 @@ export function TokenSafetyBadgeCard({
     if (propReport !== undefined) return;
     if (!validAddr) {
       setFetched(null);
+      setLoading(false);
       return;
     }
+    const controller = new AbortController();
     let cancelled = false;
+    // Immediately clear previous token's safety report to eliminate race window when switching tokens
+    setFetched(null);
     setLoading(true);
-    fetch(`/api/trading/token-safety?address=${encodeURIComponent(validAddr)}&chainId=${encodeURIComponent(String(chainId))}`)
+    fetch(
+      `/api/trading/token-safety?address=${encodeURIComponent(validAddr)}&chainId=${encodeURIComponent(String(chainId))}`,
+      { signal: controller.signal }
+    )
       .then((r) => (r.ok ? r.json() : null))
       .then((json) => {
         if (!cancelled && json?.success && json.data) {
@@ -50,6 +57,7 @@ export function TokenSafetyBadgeCard({
       });
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [propReport, validAddr, chainId]);
 

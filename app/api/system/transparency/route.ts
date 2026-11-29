@@ -40,7 +40,7 @@ async function fetchPublicEthBalance(address: string, isTestnet: boolean): Promi
         method: 'eth_getBalance',
         params: [address, 'latest'],
       }),
-      signal: AbortSignal.timeout(4000),
+      signal: AbortSignal.timeout(2500),
     });
     if (!res.ok) return 0;
     const json = await res.json();
@@ -54,6 +54,20 @@ async function fetchPublicEthBalance(address: string, isTestnet: boolean): Promi
   }
 }
 
+async function fetchLiveEthUsdPrice(): Promise<number> {
+  try {
+    const res = await fetch('https://api.binance.com/api/v3/ticker/price?symbol=ETHUSDT', {
+      signal: AbortSignal.timeout(1500),
+    });
+    if (!res.ok) return 3000;
+    const json = await res.json();
+    const p = Number(json?.price);
+    return Number.isFinite(p) && p > 100 ? p : 3000;
+  } catch {
+    return 3000;
+  }
+}
+
 export async function GET() {
   try {
     if (upstashRedis.isConfigured()) {
@@ -62,18 +76,23 @@ export async function GET() {
         const parsed = typeof cached === 'string' ? JSON.parse(cached) : cached;
         return NextResponse.json(
           { success: true, cached: true, data: parsed, timestamp: new Date().toISOString() },
-          { status: 200 }
+          {
+            status: 200,
+            headers: { 'Cache-Control': 'public, s-maxage=30, stale-while-revalidate=60' },
+          }
         );
       }
     }
 
     const appEnv = getAppEnvironment();
     const isTestnet = appEnv === 'testnet';
-    const platformCfg = await defaultBillingDbAdapter.getPlatformFeeAndRiskConfig().catch(() => null);
+    const [platformCfg, ethPriceUsd] = await Promise.all([
+      defaultBillingDbAdapter.getPlatformFeeAndRiskConfig().catch(() => null),
+      fetchLiveEthUsdPrice(),
+    ]);
     const treasuryWallet =
       platformCfg?.treasuryWallet || '0x0c9f4a82b5ae258e8e65ca40ac4f1abc455c34b6';
     const dexSwapFeeBps = platformCfg?.dexSwapFeeBps ?? 25;
-    const ethPriceUsd = 3000;
 
     const pool = getDbPool();
     let totalLaunches = 0;
@@ -100,6 +119,13 @@ export async function GET() {
       publishedAt: string | null;
       explorerUrl: string;
     }> = [];
+
+    const treasuryPromise = fetchPublicEthBalance(treasuryWallet, isTestnet);
+    const communityPromise = Promise.all([
+      defaultBillingDbAdapter.getGenesisSbtState().catch(() => ({ totalMinted: 0, userPass: null, leaderboard: [] })),
+      defaultBillingDbAdapter.getActiveFeaturedBoosts().catch(() => []),
+      defaultBillingDbAdapter.getMarketplacePresets().catch(() => []),
+    ]);
 
     if (pool) {
       const [
@@ -281,7 +307,10 @@ export async function GET() {
       });
     }
 
-    const treasuryEthBalance = await fetchPublicEthBalance(treasuryWallet, isTestnet);
+    const [treasuryEthBalance, [genesisState, activeBoostsList, marketplaceList]] = await Promise.all([
+      treasuryPromise,
+      communityPromise,
+    ]);
     const feeSplit = computeFeeSplitBreakdown({
       totalTradeVolumeUsd,
       totalCurveRaisedUsd,
@@ -289,12 +318,6 @@ export async function GET() {
     });
     const monthly = buildMonthlyTransparencyRows(monthlyBuckets, dexSwapFeeBps);
     const normalizedBountyTokens = normalizeWeiOrHumanTokens(totalBountyAllocated);
-
-    const [genesisState, activeBoostsList, marketplaceList] = await Promise.all([
-      defaultBillingDbAdapter.getGenesisSbtState().catch(() => ({ totalMinted: 0, userPass: null, leaderboard: [] })),
-      defaultBillingDbAdapter.getActiveFeaturedBoosts().catch(() => []),
-      defaultBillingDbAdapter.getMarketplacePresets().catch(() => []),
-    ]);
 
     const payload = {
       environment: appEnv,
@@ -350,7 +373,10 @@ export async function GET() {
 
     return NextResponse.json(
       { success: true, cached: false, data: payload, timestamp: new Date().toISOString() },
-      { status: 200 }
+      {
+        status: 200,
+        headers: { 'Cache-Control': 'public, s-maxage=30, stale-while-revalidate=60' },
+      }
     );
   } catch (err: unknown) {
     return NextResponse.json(

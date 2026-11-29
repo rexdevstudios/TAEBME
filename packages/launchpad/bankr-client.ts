@@ -291,8 +291,8 @@ export function validateBankrAgentPromptInput(rawPrompt: unknown): BankrAgentPro
       errorMessage: `PROMPT_TOO_LONG: Maksimal ${MAX_BANKR_AGENT_PROMPT_LEN} karakter per perintah Bankr Agent.`,
     };
   }
-  // Non-custodial guard: reject raw 64-hex private keys or mnemonic seed phrases
-  if (/\b0x[a-fA-F0-9]{64}\b/.test(sanitizedPrompt) || /\b(seed phrase|mnemonic|private key)\b/i.test(sanitizedPrompt)) {
+  // Non-custodial guard: reject raw 64-hex private keys (with or without 0x prefix) or mnemonic seed phrases
+  if (/(?:^|[\s:=])(0x)?[a-fA-F0-9]{64}(?=$|[\s,;])/.test(sanitizedPrompt) || /\b(seed phrase|mnemonic|private key)\b/i.test(sanitizedPrompt)) {
     return {
       valid: false,
       sanitizedPrompt: '',

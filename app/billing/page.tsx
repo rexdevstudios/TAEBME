@@ -6,7 +6,7 @@ import { useAuth } from '../context/AuthContext';
 import { useLocale } from '../context/LocaleContext';
 import { CreditCard, CheckCircle2, ShieldAlert, Zap, TrendingUp, Wallet, Banknote, Scale, History, RefreshCw } from 'lucide-react';
 import { ethers } from 'ethers';
-import { ensureBaseNetwork, getBrowserSigner, normalizeWeb3Error, resolveBrowserEthereumProvider } from '@packages/launchpad/web3-provider';
+import { ensureBaseNetwork, formatApiErrorMessage, getBrowserSigner, normalizeWeb3Error, resolveBrowserEthereumProvider } from '@packages/launchpad/web3-provider';
 import { PageWorkflowBanner } from '../components/PageWorkflowBanner';
 import { NetworkMismatchBanner } from '../components/NetworkMismatchBanner';
 import { resolveDefaultBaseChainHex } from '@packages/trading/paper-wallet';
@@ -85,6 +85,21 @@ interface Plan {
 export default function BillingPage() {
   const { isConnected, userRole, hasCapability, planId, credits, connectMetaMask, isConnecting, refreshSession } = useAuth();
   const { t, tr } = useLocale();
+  const canManageBilling =
+    hasCapability('MANAGE_BILLING_PLANS') ||
+    userRole === 'SYSTEM_ADMIN' ||
+    userRole === 'SUPER_ADMIN' ||
+    userRole === 'BILLING_ADMIN';
+  const canReviewKol =
+    hasCapability('REVIEW_FLAGGED_TOKEN') ||
+    userRole === 'SYSTEM_ADMIN' ||
+    userRole === 'SUPER_ADMIN' ||
+    userRole === 'MODERATOR' ||
+    userRole === 'RISK_ADMIN';
+  const canViewOps = canManageBilling || userRole === 'RISK_ADMIN';
+  const canViewAdminTab = canManageBilling || canReviewKol || canViewOps;
+  const lastLedgerFetchKeyRef = React.useRef<string>('');
+  const lastVaultFetchKeyRef = React.useRef<string>('');
   const [plans, setPlans] = useState<Plan[]>([]);
   const [loading, setLoading] = useState(true);
   const [activePlanId, setActivePlanId] = useState<string>('FREE');
@@ -143,16 +158,20 @@ export default function BillingPage() {
     }
   }, []);
 
-  const fetchLedger = useCallback(async () => {
+  const fetchLedger = useCallback(async (signal?: AbortSignal) => {
     if (!isConnected) {
       setLedgerEntries([]);
+      lastLedgerFetchKeyRef.current = '';
       return;
     }
     setLedgerLoading(true);
     try {
-      const res = await fetch('/api/billing/ledger?limit=20', { credentials: 'same-origin' });
-      const json = await res.json();
-      if (json.success && Array.isArray(json.data?.entries)) {
+      const res = await fetch('/api/billing/ledger?limit=20', {
+        credentials: 'same-origin',
+        signal,
+      });
+      const json = await res.json().catch(() => null);
+      if (json?.success && Array.isArray(json.data?.entries)) {
         setLedgerEntries(json.data.entries);
       }
     } catch {
@@ -162,14 +181,18 @@ export default function BillingPage() {
     }
   }, [isConnected]);
 
-  const fetchVaultSummary = useCallback(async () => {
+  const fetchVaultSummary = useCallback(async (signal?: AbortSignal) => {
     if (!isConnected) {
       setVaultSummary(null);
+      lastVaultFetchKeyRef.current = '';
       return;
     }
     try {
-      const res = await fetch('/api/user/vault-summary', { credentials: 'same-origin' });
-      const json = await res.json();
+      const res = await fetch('/api/user/vault-summary', {
+        credentials: 'same-origin',
+        signal,
+      });
+      const json = await res.json().catch(() => null);
       if (res.ok && json?.success && json.data) {
         setVaultSummary(json.data);
       }
@@ -179,12 +202,32 @@ export default function BillingPage() {
   }, [isConnected]);
 
   useEffect(() => {
-    fetchLedger();
-  }, [fetchLedger, credits, activePlanId]);
+    const key = isConnected ? `${activePlanId}:${credits}` : 'DISCONNECTED';
+    if (lastLedgerFetchKeyRef.current === key) return;
+    lastLedgerFetchKeyRef.current = key;
+    const controller = new AbortController();
+    fetchLedger(controller.signal);
+    return () => controller.abort();
+  }, [fetchLedger, isConnected, credits, activePlanId]);
 
   useEffect(() => {
-    fetchVaultSummary();
-  }, [fetchVaultSummary, activePlanId]);
+    const key = isConnected ? `${activePlanId}` : 'DISCONNECTED';
+    if (lastVaultFetchKeyRef.current === key) return;
+    lastVaultFetchKeyRef.current = key;
+    const controller = new AbortController();
+    fetchVaultSummary(controller.signal);
+    return () => controller.abort();
+  }, [fetchVaultSummary, isConnected, activePlanId]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const tabParam = (new URLSearchParams(window.location.search).get('tab') || '').trim().toLowerCase();
+    if (tabParam === 'plans' || tabParam === 'vaults' || tabParam === 'history') {
+      setActiveBillingTab(tabParam);
+    } else if (tabParam === 'admin' && canViewAdminTab) {
+      setActiveBillingTab('admin');
+    }
+  }, [canViewAdminTab]);
 
   useEffect(() => {
     if (planId) {
@@ -211,9 +254,9 @@ export default function BillingPage() {
           promoLabel: pctToApply > 0 ? promoLabelInput.trim() || `${pctToApply}% OFF` : '',
         }),
       });
-      const json = await res.json();
-      if (!res.ok || !json.success) {
-        setDiscountFeedback(`Notice: Gagal menyimpan diskon (${res.status}): ${json.error || 'Forbidden / Error'}`);
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        setDiscountFeedback(`Notice: Gagal menyimpan diskon (${res.status}): ${formatApiErrorMessage(json?.error, 'Forbidden / Error')}`);
         return;
       }
       await fetchPlans();
@@ -222,8 +265,8 @@ export default function BillingPage() {
           ? `OK: Diskon ${pctToApply}% (${promoLabelInput || 'PROMO'}) diterapkan pada paket ${discountPlanId}!`
           : `OK: Diskon paket ${discountPlanId} di-reset ke harga normal (0%).`
       );
-    } catch (err: any) {
-      setDiscountFeedback(`Notice: Gagal menyimpan diskon: ${err?.message || 'Network error'}`);
+    } catch (err: unknown) {
+      setDiscountFeedback(`Notice: Gagal menyimpan diskon: ${formatApiErrorMessage(err, 'Network error')}`);
     } finally {
       setDiscountSaving(false);
     }
@@ -425,7 +468,7 @@ export default function BillingPage() {
 
   const defaultPlans: Plan[] = [
     { id: 'FREE', name: 'Free Degen', priceUsd: 0, priceEth: '0', monthlyCredits: 100, hasLiveTrading: false, hasCreatorAccess: false, hasAgentAccess: false, hasPriorityScrape: false },
-    { id: 'CREATOR', name: 'Token Creator', priceUsd: 49, priceEth: '0.015', monthlyCredits: 2000, hasLiveTrading: false, hasCreatorAccess: true, hasAgentAccess: false, hasPriorityScrape: true },
+    { id: 'CREATOR', name: 'Token Creator', priceUsd: 49, priceEth: '0.015', monthlyCredits: 5000, hasLiveTrading: false, hasCreatorAccess: true, hasAgentAccess: false, hasPriorityScrape: true },
     { id: 'TRADER', name: 'Pro Terminal Trader', priceUsd: 79, priceEth: '0.025', monthlyCredits: 5000, hasLiveTrading: true, hasCreatorAccess: false, hasAgentAccess: false, hasPriorityScrape: true },
     { id: 'AGENT', name: 'AI Autonomous Desk', priceUsd: 149, priceEth: '0.045', monthlyCredits: 15000, hasLiveTrading: true, hasCreatorAccess: true, hasAgentAccess: true, hasPriorityScrape: true },
   ];
@@ -473,7 +516,7 @@ export default function BillingPage() {
             { id: 'plans', label: t('billing.tabPlans'), hint: 'FREE · CREATOR · TRADER · AGENT', icon: CreditCard },
             { id: 'vaults', label: t('billing.tabVaults'), hint: 'Vault · Webhook · Provider', icon: Zap },
             { id: 'history', label: t('billing.tabHistory'), hint: 'Ledger & Explorer Log', icon: History },
-            ...((hasCapability('MANAGE_BILLING_PLANS') || userRole === 'SYSTEM_ADMIN' || userRole === 'SUPER_ADMIN' || userRole === 'BILLING_ADMIN')
+            ...(canViewAdminTab
               ? [{ id: 'admin' as const, label: t('billing.tabAdmin'), hint: 'Promo · Risk · Kill-Switch', icon: ShieldAlert }]
               : []),
           ] as const
@@ -816,7 +859,7 @@ export default function BillingPage() {
             </div>
             <button
               type="button"
-              onClick={fetchLedger}
+              onClick={() => fetchLedger()}
               disabled={ledgerLoading}
               className="btn-secondary"
               style={{ fontSize: '11px', padding: '6px 10px', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
@@ -1067,9 +1110,11 @@ export default function BillingPage() {
       )}
 
       {/* TAB 4: Admin Ops Console */}
-      {/* Admin Billing Rail Diagnostics Console (SYSTEM_ADMIN / SUPER_ADMIN / BILLING_ADMIN Exclusive) */}
-      {activeBillingTab === 'admin' && (hasCapability('MANAGE_BILLING_PLANS') || userRole === 'SYSTEM_ADMIN' || userRole === 'SUPER_ADMIN' || userRole === 'BILLING_ADMIN') && (
+      {/* Admin Billing Rail Diagnostics Console (Capability-Gated per Panel) */}
+      {activeBillingTab === 'admin' && canViewAdminTab && (
         <div className="bg-panel" style={{ border: '1px solid #FF9100', borderRadius: '8px', padding: '24px', display: 'flex', flexDirection: 'column', gap: '20px' }}>
+          {canManageBilling && (
+            <>
           <div>
             <h3 style={{ fontSize: '16px', fontWeight: 800, color: 'var(--color-foreground)', margin: '0 0 6px 0', display: 'flex', alignItems: 'center', gap: '8px' }}>
               <ShieldAlert size={18} /> Pengaturan Diskon &amp; Promo Paket (Admin)
@@ -1320,8 +1365,12 @@ export default function BillingPage() {
               </div>
             )}
           </div>
+            </>
+          )}
 
-          <AdminOpsHealthPanel />
+          {canViewOps && <AdminOpsHealthPanel />}
+          {canManageBilling && (
+            <>
           <CollapsibleSection
             title="White-Label B2B Partners"
             badge="Admin"
@@ -1338,6 +1387,9 @@ export default function BillingPage() {
           >
             <AdminGenesisSnapshotPanel />
           </CollapsibleSection>
+            </>
+          )}
+          {canReviewKol && (
           <CollapsibleSection
             title="KOL Verification Queue & Dataset Snapshots"
             badge="Admin"
@@ -1346,6 +1398,7 @@ export default function BillingPage() {
           >
             <AdminKolVerificationPanel />
           </CollapsibleSection>
+          )}
 
           <div className="grid-4">
             <div className="bg-panel" style={{ border: '1px solid var(--color-border)', padding: '16px', borderRadius: '6px' }}>

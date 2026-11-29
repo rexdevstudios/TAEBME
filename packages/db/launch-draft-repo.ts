@@ -53,12 +53,13 @@ export class PostgresDraftDbAdapter implements LaunchDraftDbAdapter {
 
         await pool.query(
           `INSERT INTO launch_drafts (
-            id, creator_id, name, ticker, description, image_url,
+            id, creator_id, name, ticker, description, image_url, social_links,
             launch_mode, target_chain, total_supply, creator_allocation_pct,
             bonding_curve_config, status, created_at, updated_at
-          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW(), NOW())
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12, $13, NOW(), NOW())
           ON CONFLICT (id) DO UPDATE SET
             name = EXCLUDED.name,
+            social_links = COALESCE(launch_drafts.social_links, '{}'::jsonb) || EXCLUDED.social_links,
             updated_at = NOW()`,
           [
             draftUuid,
@@ -67,6 +68,7 @@ export class PostgresDraftDbAdapter implements LaunchDraftDbAdapter {
             draft.ticker,
             draft.description || '',
             draft.imageUrl || '',
+            JSON.stringify(draft.socialLinks || {}),
             draft.launchMode || 'BONDING_CURVE',
             draft.targetChain || 'base-mainnet',
             draft.totalSupply?.toString() || '1000000000',

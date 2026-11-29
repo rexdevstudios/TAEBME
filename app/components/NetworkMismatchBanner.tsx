@@ -24,6 +24,7 @@ export function NetworkMismatchBanner({
   const { isConnected, chainId, switchNetwork } = useAuth();
   const { tr } = useLocale();
   const [switching, setSwitching] = useState(false);
+  const [switchError, setSwitchError] = useState<string | null>(null);
 
   if (!isConnected || !chainId) return null;
   const normWallet = chainId.trim().toLowerCase();
@@ -63,8 +64,23 @@ export function NetworkMismatchBanner({
         disabled={switching}
         onClick={async () => {
           setSwitching(true);
+          setSwitchError(null);
           try {
-            await switchNetwork(normTarget);
+            const res = await switchNetwork(normTarget);
+            if (!res?.success) {
+              setSwitchError(
+                res?.error ||
+                  tr(
+                    `Failed to switch to ${resolvedTargetLabel}`,
+                    `Gagal berpindah ke ${resolvedTargetLabel}`
+                  )
+              );
+            }
+          } catch (err: any) {
+            setSwitchError(
+              err?.message ||
+                tr('Failed to switch MetaMask network', 'Gagal mengganti jaringan MetaMask')
+            );
           } finally {
             setSwitching(false);
           }
@@ -80,6 +96,11 @@ export function NetworkMismatchBanner({
               `切换至 ${resolvedTargetLabel}`
             )}
       </button>
+      {switchError && (
+        <span style={{ fontSize: '11px', color: 'var(--color-destructive)', fontWeight: 700 }}>
+          {switchError}
+        </span>
+      )}
     </div>
   );
 }

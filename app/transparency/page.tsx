@@ -296,26 +296,41 @@ export default function TransparencyPage() {
 
             <div style={{ display: 'grid', gridTemplateColumns: '112px 1fr 124px', alignItems: 'center', gap: '8px' }}>
               {/* Sources */}
+              {(() => {
+                const isMonthlyView = selectedMonth !== 'ALL' && Boolean(activeMonthRow);
+                const curveRatio = Math.max(0, Math.min(100, data?.fees.curveFeePctOfTotal ?? 50)) / 100;
+                const displayCurveFee = isMonthlyView
+                  ? Math.round(displayFees * curveRatio * 100) / 100
+                  : (data?.fees.curveFeeUsd ?? 0);
+                const displayDexFee = isMonthlyView
+                  ? Math.max(0, Math.round((displayFees - displayCurveFee) * 100) / 100)
+                  : (data?.fees.dexPartnerFeeUsd ?? 0);
+                const displayCreditsBurned = isMonthlyView
+                  ? (activeMonthRow?.creditsBurned ?? 0)
+                  : (data?.activity.totalCreditsBurned ?? 0);
+                return (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '26px', fontSize: '11px' }}>
                 <div>
                   <div style={{ fontWeight: 700, color: 'var(--color-foreground)' }}>Curve trades</div>
                   <div className="text-muted">
-                    {formatCompactUsd(data?.fees.curveFeeUsd ?? 0)} · {data?.fees.curveFeePctOfTotal ?? 50}%
+                    {formatCompactUsd(displayCurveFee)} · {data?.fees.curveFeePctOfTotal ?? 50}%
                   </div>
                 </div>
                 <div>
                   <div style={{ fontWeight: 700, color: 'var(--color-foreground)' }}>0x DEX swaps</div>
                   <div className="text-muted">
-                    {formatCompactUsd(data?.fees.dexPartnerFeeUsd ?? 0)} · {data?.fees.dexFeePctOfTotal ?? 50}%
+                    {formatCompactUsd(displayDexFee)} · {data?.fees.dexFeePctOfTotal ?? 50}%
                   </div>
                 </div>
                 <div>
                   <div style={{ fontWeight: 700, color: 'var(--color-foreground)' }}>Credits burn</div>
                   <div className="text-muted">
-                    {(data?.activity.totalCreditsBurned ?? 0).toLocaleString()} cr
+                    {displayCreditsBurned.toLocaleString()} cr
                   </div>
                 </div>
               </div>
+                );
+              })()}
 
               {/* Clean Vector Sankey Flow SVG */}
               <svg viewBox="0 0 220 150" style={{ width: '100%', height: '150px', overflow: 'visible' }} aria-label="Fee distribution flow diagram">

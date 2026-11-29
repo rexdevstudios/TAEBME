@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { ShieldCheck, KeyRound, ChevronDown, ChevronUp } from 'lucide-react';
-import { EVM_DEX_CHAINS } from '@packages/launchpad/web3-provider';
+import { EVM_DEX_CHAINS, ensureEvmNetwork, formatApiErrorMessage } from '@packages/launchpad/web3-provider';
 import { useLocale } from '../context/LocaleContext';
 
 interface SessionAllowancePanelProps {
@@ -99,7 +99,9 @@ export function SessionAllowancePanel({ isConnected }: SessionAllowancePanelProp
         chainId: selectedChainId,
         dailySpendCapUsd: dailyCapUsd,
         expiresAtIso,
-        allowedContracts: ['0x0000000000001fF3684f28c67538d4D072C22734'],
+        allowedContracts: actions.includes('SWAP_DEX')
+          ? ['0x0000000000001fF3684f28c67538d4D072C22734']
+          : [],
         allowedActions: actions,
       };
       const res = await fetch('/api/agent/session-allowance', {
@@ -148,6 +150,14 @@ export function SessionAllowancePanel({ isConnected }: SessionAllowancePanelProp
     }
     setSigningEip712(true);
     try {
+      const targetChain = Number(preparedData.eip712TypedData?.domain?.chainId || selectedChainId);
+      const netCheck = await ensureEvmNetwork(targetChain);
+      if (!netCheck.success) {
+        setResultMsg(
+          `Notice: ${netCheck.error || `Please switch MetaMask to chain ${targetChain} before signing EIP-712.`}`
+        );
+        return;
+      }
       const eth = (window as any).ethereum;
       const accounts: string[] = await eth.request({ method: 'eth_requestAccounts' });
       const activeAccount = accounts?.[0];
@@ -191,7 +201,7 @@ export function SessionAllowancePanel({ isConnected }: SessionAllowancePanelProp
       });
       const verifyJson = await verifyRes.json().catch(() => ({}));
       if (!verifyRes.ok || !verifyJson?.success) {
-        setResultMsg(`Notice: ${verifyJson?.error || `HTTP ${verifyRes.status}`}`);
+        setResultMsg(`Notice: ${formatApiErrorMessage(verifyJson?.error, `HTTP ${verifyRes.status}`)}`);
         return;
       }
       const d = verifyJson.data;
@@ -360,7 +370,10 @@ export function SessionAllowancePanel({ isConnected }: SessionAllowancePanelProp
               <select
                 aria-label="Session Allowance EVM Chain"
                 value={selectedChainId}
-                onChange={(e) => setSelectedChainId(Number(e.target.value) || 8453)}
+                onChange={(e) => {
+                  setSelectedChainId(Number(e.target.value) || 8453);
+                  setPreparedData(null);
+                }}
                 className="input"
                 style={{ padding: '6px 8px', fontSize: '11px', fontWeight: 700 }}
               >
@@ -387,7 +400,10 @@ export function SessionAllowancePanel({ isConnected }: SessionAllowancePanelProp
                   '0x...（仅限公钥地址，切勿输入私钥）'
                 )}
                 value={delegateAddress}
-                onChange={(e) => setDelegateAddress(e.target.value)}
+                onChange={(e) => {
+                  setDelegateAddress(e.target.value);
+                  setPreparedData(null);
+                }}
                 className="input"
                 style={{ padding: '6px 8px', fontSize: '11px', fontFamily: 'var(--font-mono)' }}
               />
@@ -405,7 +421,10 @@ export function SessionAllowancePanel({ isConnected }: SessionAllowancePanelProp
                 min={10}
                 max={25000}
                 value={dailyCapUsd}
-                onChange={(e) => setDailyCapUsd(Math.max(10, Number(e.target.value) || 100))}
+                onChange={(e) => {
+                  setDailyCapUsd(Math.max(10, Number(e.target.value) || 100));
+                  setPreparedData(null);
+                }}
                 className="input"
                 style={{ padding: '6px 8px', fontSize: '11px', fontFamily: 'var(--font-mono)' }}
               />
@@ -419,7 +438,10 @@ export function SessionAllowancePanel({ isConnected }: SessionAllowancePanelProp
                 min={1}
                 max={30}
                 value={expiryDays}
-                onChange={(e) => setExpiryDays(Math.max(1, Math.min(30, Number(e.target.value) || 7)))}
+                onChange={(e) => {
+                  setExpiryDays(Math.max(1, Math.min(30, Number(e.target.value) || 7)));
+                  setPreparedData(null);
+                }}
                 className="input"
                 style={{ padding: '6px 8px', fontSize: '11px', fontFamily: 'var(--font-mono)' }}
               />
@@ -429,11 +451,25 @@ export function SessionAllowancePanel({ isConnected }: SessionAllowancePanelProp
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
             <div style={{ display: 'flex', gap: '12px', fontSize: '11px', color: 'var(--color-muted)' }}>
               <label style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', cursor: 'pointer' }}>
-                <input type="checkbox" checked={allowSwap} onChange={(e) => setAllowSwap(e.target.checked)} />
+                <input
+                  type="checkbox"
+                  checked={allowSwap}
+                  onChange={(e) => {
+                    setAllowSwap(e.target.checked);
+                    setPreparedData(null);
+                  }}
+                />
                 SWAP_DEX (0x Base AllowanceHolder)
               </label>
               <label style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', cursor: 'pointer' }}>
-                <input type="checkbox" checked={allowMint} onChange={(e) => setAllowMint(e.target.checked)} />
+                <input
+                  type="checkbox"
+                  checked={allowMint}
+                  onChange={(e) => {
+                    setAllowMint(e.target.checked);
+                    setPreparedData(null);
+                  }}
+                />
                 MINT_NFT (Agent Pass)
               </label>
             </div>

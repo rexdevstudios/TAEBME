@@ -30,8 +30,8 @@ export async function GET(req: NextRequest) {
     const pool = getDbPool();
     if (pool) {
       try {
-        // Unified read: combine relational launch_whitelists rows + legacy launch_drafts.social_links JSONB (Phase CC2)
-        const [jsonRes, relRes] = await Promise.all([
+        // Unified read: launch_drafts.social_links JSONB + launch_whitelists metadata (using canonical schema columns)
+        const [jsonRes, wlMetaRes] = await Promise.all([
           pool.query(
             `SELECT ld.social_links->>'whitelist_wallets' AS whitelist_wallets
              FROM token_launches tl
@@ -42,10 +42,12 @@ export async function GET(req: NextRequest) {
           ),
           pool
             .query(
-              `SELECT lw.wallet_address
+              `SELECT lw.merkle_root, lw.max_allocation_per_wallet
                FROM launch_whitelists lw
-               JOIN token_launches tl ON tl.draft_id = lw.draft_id
-               WHERE LOWER(tl.contract_address) = LOWER($1)`,
+               JOIN token_launches tl ON tl.draft_id = lw.launch_draft_id
+               WHERE LOWER(tl.contract_address) = LOWER($1)
+               ORDER BY lw.created_at DESC
+               LIMIT 1`,
               [tokenAddress]
             )
             .catch(() => ({ rows: [] })),
@@ -58,11 +60,8 @@ export async function GET(req: NextRequest) {
             if (ethers.isAddress(w)) combined.add(ethers.getAddress(w));
           }
         }
-        for (const row of relRes.rows || []) {
-          const w = String((row as any)?.wallet_address || '').trim();
-          if (ethers.isAddress(w)) combined.add(ethers.getAddress(w));
-        }
         wallets = Array.from(combined);
+        void wlMetaRes;
       } catch {
         // Fail closed — treat as empty whitelist
       }

@@ -122,9 +122,19 @@ export async function PATCH(req: NextRequest) {
     try {
       auth = await requireCapability(req, 'CONNECT_WALLET');
     } catch (authErr: unknown) {
+      const msg = authErr instanceof Error ? authErr.message : String(authErr);
+      const isForbidden = msg.includes('RBAC_FORBIDDEN') || msg.includes('AUTH_ACCOUNT_');
       return NextResponse.json(
-        { success: false, error: `UNAUTHORIZED: ${authErr instanceof Error ? authErr.message : String(authErr)}`, timestamp: new Date().toISOString() },
-        { status: 401 }
+        { success: false, error: `${isForbidden ? 'FORBIDDEN' : 'UNAUTHORIZED'}: ${msg}`, timestamp: new Date().toISOString() },
+        { status: isForbidden ? 403 : 401 }
+      );
+    }
+
+    const rl = await rateLimiter.checkRateLimit(`agent:profiles:patch:${auth.walletAddress.toLowerCase()}`, 20, 60);
+    if (!rl.allowed) {
+      return NextResponse.json(
+        { success: false, error: 'RATE_LIMITED: Too many update requests', timestamp: new Date().toISOString() },
+        { status: 429 }
       );
     }
 
@@ -164,9 +174,19 @@ export async function DELETE(req: NextRequest) {
     try {
       auth = await requireCapability(req, 'CONNECT_WALLET');
     } catch (authErr: unknown) {
+      const msg = authErr instanceof Error ? authErr.message : String(authErr);
+      const isForbidden = msg.includes('RBAC_FORBIDDEN') || msg.includes('AUTH_ACCOUNT_');
       return NextResponse.json(
-        { success: false, error: `UNAUTHORIZED: ${authErr instanceof Error ? authErr.message : String(authErr)}`, timestamp: new Date().toISOString() },
-        { status: 401 }
+        { success: false, error: `${isForbidden ? 'FORBIDDEN' : 'UNAUTHORIZED'}: ${msg}`, timestamp: new Date().toISOString() },
+        { status: isForbidden ? 403 : 401 }
+      );
+    }
+
+    const rl = await rateLimiter.checkRateLimit(`agent:profiles:delete:${auth.walletAddress.toLowerCase()}`, 20, 60);
+    if (!rl.allowed) {
+      return NextResponse.json(
+        { success: false, error: 'RATE_LIMITED: Too many delete requests', timestamp: new Date().toISOString() },
+        { status: 429 }
       );
     }
 

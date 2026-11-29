@@ -23,10 +23,10 @@ export function UserRiskPolicyPanel({ isConnected }: UserRiskPolicyPanelProps) {
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
 
-  const loadPolicy = async () => {
+  const loadPolicy = async (signal?: AbortSignal) => {
     if (!isConnected) return;
     try {
-      const res = await fetch('/api/user/risk-policy');
+      const res = await fetch('/api/user/risk-policy', { signal });
       const json = await res.json();
       if (json?.success && json.data) {
         setPlanId(json.data.planId || 'FREE');
@@ -54,7 +54,9 @@ export function UserRiskPolicyPanel({ isConnected }: UserRiskPolicyPanelProps) {
   };
 
   useEffect(() => {
-    loadPolicy();
+    const controller = new AbortController();
+    loadPolicy(controller.signal);
+    return () => controller.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isConnected]);
 

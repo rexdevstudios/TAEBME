@@ -6,6 +6,7 @@ import { fetchDefiLlamaMacroSignal } from '@packages/intelligence/defillama-clie
 import { generateMarketAdvisoryNote } from '@packages/intelligence/llm-advisory-client';
 import { ApiResponse } from '@packages/shared/contracts/api-contracts';
 import { requireCapability } from '@packages/auth/session';
+import { rateLimiter } from '@packages/auth/rate-limiter';
 import { defaultProposalDbAdapter, defaultBillingDbAdapter, getDbPool } from '@packages/shared/db-pool';
 import { SubscriptionsEngine } from '@packages/billing/subscriptions-engine';
 import {
@@ -17,6 +18,18 @@ export async function POST(req: NextRequest) {
   try {
     // 1. Authoritative Cryptographic Session & RBAC Enforcement (Fail-Closed)
     const auth = await requireCapability(req, 'TRADE_MANUALLY');
+
+    const rl = await rateLimiter.checkRateLimit(
+      `agent:proposals:${auth.walletAddress.toLowerCase()}`,
+      20,
+      60
+    );
+    if (!rl.allowed) {
+      return NextResponse.json(
+        { success: false, error: { code: 'RATE_LIMITED', message: 'Too many intelligence proposal requests. Please retry shortly.' }, timestamp: new Date().toISOString() },
+        { status: 429 }
+      );
+    }
 
     const body = await req.json().catch(() => ({}));
     const symbol = body.targetSymbol || 'DEGEN/USDT';
@@ -41,6 +54,24 @@ export async function POST(req: NextRequest) {
       signals: kolSignals,
     });
     const proposalCostCr = platformCfg?.studioCostCr ?? 1;
+
+    // Pre-execution credit balance gate before invoking paid LLM providers
+    if (getDbPool() && auth.walletAddress && proposalCostCr > 0) {
+      const currentBalance = await defaultBillingDbAdapter.getUserCreditBalance(auth.walletAddress).catch(() => 0);
+      if (currentBalance < proposalCostCr) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: {
+              code: 'INSUFFICIENT_CREDITS',
+              message: `AI Proposal requires ${proposalCostCr} cr (available ${currentBalance} cr).`,
+            },
+            timestamp: new Date().toISOString(),
+          },
+          { status: 402 }
+        );
+      }
+    }
 
     // 3. Compute Intelligence Signal (with macro enrichment & SSOT feature weights)
     const signal = FeatureEngine.computeSignal(

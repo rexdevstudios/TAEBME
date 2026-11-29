@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import type { ChartCandleMarker, KolConsensusReport } from '@packages/intelligence/kol-chart-overlay';
 import { KolMarkerHoverCard } from './KolMarkerHoverCard';
 
@@ -55,6 +55,11 @@ export function InteractiveCandlestickChart({
   const [showKolMarkers, setShowKolMarkers] = useState(true);
   const [showAiMarkers, setShowAiMarkers] = useState(true);
   const [activeMarker, setActiveMarker] = useState<ChartCandleMarker | null>(null);
+
+  useEffect(() => {
+    setActiveMarker(null);
+    setHoverIdx(null);
+  }, [candles, markers]);
 
   if (!candles || candles.length === 0) {
     return (

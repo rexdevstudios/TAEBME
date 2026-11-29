@@ -3,6 +3,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Bot, Mic, MicOff, Send, ShieldCheck, CheckSquare, Square, Trash2, ListOrdered, XCircle } from 'lucide-react';
 import { useLocale } from '../context/LocaleContext';
+import { useAuth } from '../context/AuthContext';
+import { formatApiErrorMessage } from '@packages/launchpad/web3-provider';
 import {
   buildDeployerFeeSweepPrompt,
   type CopilotActionDraft,
@@ -71,6 +73,8 @@ interface AiCopilotChatPanelProps {
 
 export function AiCopilotChatPanel({ isConnected, onFocusPreset }: AiCopilotChatPanelProps) {
   const { locale, tr } = useLocale();
+  const { walletAddress } = useAuth();
+  const scopedStorageKey = `${COPILOT_HISTORY_STORAGE_KEY}:${(walletAddress || 'guest').trim().toLowerCase()}`;
   const [input, setInput] = useState('');
   const [messages, setMessages] = useState<CopilotMessage[]>([]);
   const [sending, setSending] = useState(false);
@@ -91,32 +95,49 @@ export function AiCopilotChatPanel({ isConnected, onFocusPreset }: AiCopilotChat
   const recognitionRef = useRef<any>(null);
 
   useEffect(() => {
+    setSelectedByMsg({});
     if (typeof window === 'undefined') return;
+    if (!isConnected || !walletAddress) {
+      setMessages([]);
+      return;
+    }
     try {
-      const saved = window.localStorage.getItem(COPILOT_HISTORY_STORAGE_KEY);
+      const saved = window.localStorage.getItem(scopedStorageKey);
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed)) {
           setMessages(parsed.slice(-20));
+          return;
         }
       }
+      setMessages([]);
     } catch {
-      // ignore corrupt storage
+      setMessages([]);
     }
-  }, []);
+  }, [isConnected, walletAddress, scopedStorageKey]);
 
   useEffect(() => {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || !isConnected || !walletAddress) return;
     try {
       if (messages.length === 0) {
-        window.localStorage.removeItem(COPILOT_HISTORY_STORAGE_KEY);
+        window.localStorage.removeItem(scopedStorageKey);
       } else {
-        window.localStorage.setItem(COPILOT_HISTORY_STORAGE_KEY, JSON.stringify(messages.slice(-20)));
+        window.localStorage.setItem(scopedStorageKey, JSON.stringify(messages.slice(-20)));
       }
     } catch {
       // ignore storage quota errors
     }
-  }, [messages]);
+  }, [messages, isConnected, walletAddress, scopedStorageKey]);
+
+  useEffect(() => {
+    return () => {
+      try {
+        recognitionRef.current?.stop?.();
+      } catch {
+        // ignore cleanup error
+      }
+    };
+  }, []);
 
   const loadRecentIntents = useCallback(async () => {
     if (!isConnected) return;
@@ -127,6 +148,8 @@ export function AiCopilotChatPanel({ isConnected, onFocusPreset }: AiCopilotChat
       if (res.ok && json?.success && Array.isArray(json.data?.intents)) {
         setRecentIntents(json.data.intents);
       }
+    } catch {
+      // Non-blocking error recovery
     } finally {
       setLoadingIntents(false);
     }
@@ -145,8 +168,10 @@ export function AiCopilotChatPanel({ isConnected, onFocusPreset }: AiCopilotChat
           prev.map((it) => (it.id === intentId ? { ...it, status: 'CANCELLED' } : it))
         );
       } else {
-        setVoiceNotice(`Notice: ${json?.error?.message || `HTTP ${res.status}`}`);
+        setVoiceNotice(`Notice: ${formatApiErrorMessage(json?.error, `HTTP ${res.status}`)}`);
       }
+    } catch (err: any) {
+      setVoiceNotice(`Notice: ${err?.message || 'Network error while cancelling intent'}`);
     } finally {
       setCancellingIntentId(null);
     }
@@ -156,6 +181,7 @@ export function AiCopilotChatPanel({ isConnected, onFocusPreset }: AiCopilotChat
     setMessages([]);
     setSelectedByMsg({});
     if (typeof window !== 'undefined') {
+      window.localStorage.removeItem(scopedStorageKey);
       window.localStorage.removeItem(COPILOT_HISTORY_STORAGE_KEY);
     }
   };
@@ -291,7 +317,7 @@ export function AiCopilotChatPanel({ isConnected, onFocusPreset }: AiCopilotChat
   };
 
   const handleConfirmExecution = async (msg: CopilotMessage) => {
-    if (!msg.actionDraft || !msg.availableAccounts) return;
+    if (confirmingMsgId || !msg.actionDraft || !msg.availableAccounts) return;
     const pickedIds = selectedByMsg[msg.id] || [];
     if (pickedIds.length === 0) return;
 
@@ -312,7 +338,7 @@ export function AiCopilotChatPanel({ isConnected, onFocusPreset }: AiCopilotChat
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok || !json?.success) {
-        setVoiceNotice(`Notice: ${json?.error || `HTTP ${res.status}`}`);
+        setVoiceNotice(`Notice: ${formatApiErrorMessage(json?.error, `HTTP ${res.status}`)}`);
         return;
       }
 
@@ -336,6 +362,8 @@ export function AiCopilotChatPanel({ isConnected, onFocusPreset }: AiCopilotChat
       if (showOrdersDrawer) {
         void loadRecentIntents();
       }
+    } catch (err: any) {
+      setVoiceNotice(`Notice: ${err?.message || 'Execution request failed'}`);
     } finally {
       setConfirmingMsgId(null);
     }
