@@ -1967,6 +1967,19 @@ async function runSimulationSuite() {
     'Phase GD wires daily live adversarial pentest + Base Mainnet preflight in CI and validates /robots.txt + /sitemap.xml in UI Smoke'
   );
 
+  // -------------------------------------------------------------------------
+  // SCENARIO 73: Phase GE Zero-Warning CI Hygiene (checkout@v5 + .agents ignore)
+  // -------------------------------------------------------------------------
+  console.log('\n--- [SCENARIO 73: Phase GE Zero-Warning CI Hygiene] ---');
+  const geVerifyCi = fzFs.readFileSync(fzPath.join(process.cwd(), '.github/workflows/verify-control-plane.yml'), 'utf-8');
+  const geGitignore = fzFs.readFileSync(fzPath.join(process.cwd(), '.gitignore'), 'utf-8');
+  assert(
+    geVerifyCi.includes('actions/checkout@v5') &&
+      !geVerifyCi.includes('actions/checkout@v4') &&
+      geGitignore.includes('.agents/'),
+    'Phase GE upgrades GitHub Actions checkout to v5 (Node 24) and ignores local .agents/ directory cleanly'
+  );
+
   console.log('\n================================================================');
   console.log(`  🎉 SIMULATION SUITE COMPLETED: ${passed} PASSED, ${failed} FAILED`);
   console.log('================================================================\n');
