@@ -201,7 +201,10 @@ export class PostgresBountyDbAdapter implements BountyDbAdapter {
   async getCampaign(id: string): Promise<BountyCampaign | null> {
     const deps = this.resolveDeps();
     const pool = deps?.getDbPool() || null;
-    if (pool && deps && deps.isUuid(id)) {
+    if (pool && deps) {
+      if (!deps.isUuid(id)) {
+        return null;
+      }
       try {
         const res = await pool.query(
           `SELECT bc.*, tl.contract_address as token_address, tl.chain
@@ -232,8 +235,10 @@ export class PostgresBountyDbAdapter implements BountyDbAdapter {
             chain: r.chain || undefined,
           };
         }
+        return null;
       } catch (err: any) {
         if (process.env.NODE_ENV === 'production') throw err;
+        return null;
       }
     }
 

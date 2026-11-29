@@ -240,9 +240,15 @@ export class TrustEvidenceService {
    * Gets the materialized trust profile for a user, or returns null if not yet created.
    */
   async getProfile(userId: string): Promise<UserTrustProfile | null> {
+    if (
+      typeof userId !== 'string' ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(userId.trim())
+    ) {
+      return null;
+    }
     const res = await this.pool.query(
       `SELECT * FROM user_trust_profiles WHERE user_id = $1`,
-      [userId]
+      [userId.trim()]
     );
     if (res.rows.length === 0) return null;
     return this._mapProfile(res.rows[0]);

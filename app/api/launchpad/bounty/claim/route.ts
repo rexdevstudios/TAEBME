@@ -5,7 +5,7 @@ import { ApiResponse } from '@packages/shared/contracts/api-contracts';
 import { BountyEscrowService } from '@packages/launchpad/bounty-escrow';
 import { FirecrawlScraperService } from '@packages/intelligence/firecrawl-scraper';
 import { BountyCampaign, BountyClaim, KolProfile } from '@packages/shared/types/domain';
-import { defaultBountyDbAdapter, defaultKolDbAdapter, getDbPool, getTrustEvidenceService, defaultRpcManager, defaultBountyMerkleSnapshotDbAdapter } from '@packages/shared/db-pool';
+import { defaultBountyDbAdapter, defaultKolDbAdapter, ensureUserEntity, getDbPool, getTrustEvidenceService, defaultRpcManager, defaultBountyMerkleSnapshotDbAdapter } from '@packages/shared/db-pool';
 import { requireActiveSession } from '@packages/auth/session';
 import { BountyMerkleSnapshotService } from '@packages/launchpad/bounty-merkle-snapshot-service';
 import { MerkleProofService, OnChainVerificationProvider } from '@packages/launchpad/merkle-proof-service';
@@ -335,76 +335,94 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(res, { status: 400 });
     }
 
-    // Resolve official KOL profile from SSOT (or register if new).
-    // C-04 Fix: followersCount is NOT accepted from the request body.
-    // It defaults to 0 and must be updated via a verified API integration only.
-    // C-04 Fix: twitterHandle is NOT accepted from the request body.
-    // Binding a Twitter/X identity requires Twitter OAuth verification — not self-assertion.
-    // twitterHandle from body is intentionally discarded here.
-    let kol = await defaultKolDbAdapter.getKolProfile(walletAddress);
-    if (!kol) {
-      kol = await defaultKolDbAdapter.upsertKolProfile({
-        userId: walletAddress,
-        // twitterHandle omitted — requires Twitter OAuth verification before binding
-        followersCount: 0,   // Will be populated by verified Twitter API integration
-        trustScore: 50,      // Default neutral trust score; elevated by verified actions only
-        isVerified: false,   // Requires explicit verification step
-      });
-    }
-
-    // Resolve authoritative campaign type, token contract address & chain strictly from Neon SSOT.
-    // NEVER allow clients to override Share & Raid campaigns with claimType='HOLD' or arbitrary ERC-20 addresses.
+    // Resolve authoritative campaign type, token contract address & chain strictly from Neon SSOT FIRST.
+    // NEVER allow clients to override Share & Raid campaigns with claimType='HOLD' or claim nonexistent campaigns.
     let resolvedClaimType: 'SHARE' | 'HOLD' | 'STAKE' =
       claimType === 'HOLD' || claimType === 'STAKE' ? claimType : 'SHARE';
     let resolvedTokenAddress = tokenAddress;
     let resolvedChain = chain;
 
     const pool = getDbPool();
+    const isUuid =
+      typeof campaignId === 'string' &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(campaignId.trim());
     if (pool) {
-      try {
-        const cRes = await pool.query(
-          `SELECT bc.campaign_type, bc.title, tl.contract_address, tl.chain
-           FROM bounty_campaigns bc
-           LEFT JOIN token_launches tl ON tl.id = bc.launch_id
-           WHERE bc.id = $1::uuid LIMIT 1`,
-          [campaignId]
+      if (!isUuid) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: {
+              code: 'CAMPAIGN_NOT_FOUND',
+              message: `Campaign "${String(campaignId)}" does not exist.`,
+            },
+            timestamp: new Date().toISOString(),
+          },
+          { status: 404 }
         );
-        if (cRes.rows.length > 0) {
-          const row = cRes.rows[0];
-          const dbType = String(row.campaign_type || '').toUpperCase();
-          const titleLower = String(row.title || '').toLowerCase();
-          if (dbType === 'HOLD' || dbType === 'HODL' || titleLower.includes('hold') || titleLower.includes('hodl') || titleLower.includes('loyalty')) {
-            resolvedClaimType = 'HOLD';
-          } else if (dbType === 'STAKE' || dbType === 'STAKING' || titleLower.includes('stake') || titleLower.includes('staking') || titleLower.includes('yield')) {
-            resolvedClaimType = 'STAKE';
-          } else {
-            resolvedClaimType = 'SHARE';
-          }
-          // Reject explicit client spoofing of HOLD/STAKE against a SHARE campaign
-          if (resolvedClaimType === 'SHARE' && (claimType === 'HOLD' || claimType === 'STAKE')) {
-            return NextResponse.json(
-              {
-                success: false,
-                error: {
-                  code: 'CLAIM_TYPE_MISMATCH',
-                  message: `Campaign ${campaignId} requires social SHARE proof and cannot be claimed as ${claimType}.`,
-                },
-                timestamp: new Date().toISOString(),
-              },
-              { status: 400 }
-            );
-          }
-          if (row.contract_address) {
-            resolvedTokenAddress = String(row.contract_address);
-          }
-          if (row.chain) {
-            resolvedChain = String(row.chain);
-          }
-        }
-      } catch {
-        // Graceful fallback for non-UUID test fixtures
+      }
+      const cRes = await pool.query(
+        `SELECT bc.campaign_type, bc.title, bc.is_active, tl.contract_address, tl.chain
+         FROM bounty_campaigns bc
+         LEFT JOIN token_launches tl ON tl.id = bc.launch_id
+         WHERE bc.id = $1::uuid LIMIT 1`,
+        [campaignId.trim()]
+      );
+      if (cRes.rows.length === 0) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: {
+              code: 'CAMPAIGN_NOT_FOUND',
+              message: `Campaign "${String(campaignId)}" was not found.`,
+            },
+            timestamp: new Date().toISOString(),
+          },
+          { status: 404 }
+        );
+      }
+      const row = cRes.rows[0];
+      const dbType = String(row.campaign_type || '').toUpperCase();
+      const titleLower = String(row.title || '').toLowerCase();
+      if (dbType === 'HOLD' || dbType === 'HODL' || titleLower.includes('hold') || titleLower.includes('hodl') || titleLower.includes('loyalty')) {
+        resolvedClaimType = 'HOLD';
+      } else if (dbType === 'STAKE' || dbType === 'STAKING' || titleLower.includes('stake') || titleLower.includes('staking') || titleLower.includes('yield')) {
+        resolvedClaimType = 'STAKE';
+      } else {
+        resolvedClaimType = 'SHARE';
+      }
+      // Reject explicit client spoofing of HOLD/STAKE against a SHARE campaign
+      if (resolvedClaimType === 'SHARE' && (claimType === 'HOLD' || claimType === 'STAKE')) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: {
+              code: 'CLAIM_TYPE_MISMATCH',
+              message: `Campaign ${campaignId} requires social SHARE proof and cannot be claimed as ${claimType}.`,
+            },
+            timestamp: new Date().toISOString(),
+          },
+          { status: 400 }
+        );
+      }
+      if (row.contract_address) {
+        resolvedTokenAddress = String(row.contract_address);
+      }
+      if (row.chain) {
+        resolvedChain = String(row.chain);
       }
     }
+
+    // Resolve official KOL profile from SSOT (only after confirming campaign exists).
+    let kol = await defaultKolDbAdapter.getKolProfile(walletAddress);
+    if (!kol) {
+      kol = await defaultKolDbAdapter.upsertKolProfile({
+        userId: walletAddress,
+        followersCount: 0,
+        trustScore: 50,
+        isVerified: false,
+      });
+    }
+    const validUserId = pool ? await ensureUserEntity(pool, walletAddress) : kol.userId;
 
     // Wire TrustEvidenceService for DB-persisted World ID anti-replay (S-01 fix)
     // and FirecrawlScraperService when FIRECRAWL_API_KEY is configured (AGENTS.md Rule 6).
@@ -440,7 +458,7 @@ export async function POST(req: NextRequest) {
       tokenAddress: resolvedTokenAddress,
       chain: resolvedChain,
       walletAddress,
-      authenticatedUserId: session.user.userId,
+      authenticatedUserId: validUserId,
     });
 
     if (result.success && result.claim) {

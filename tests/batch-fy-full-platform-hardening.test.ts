@@ -111,11 +111,26 @@ describe('Phase FY — SIM-02: Identity Reconciliation & Social Proof Integrity'
     expect(saSrc).toContain("NULLIF(payload_after->>'digest', '') IS NOT NULL");
   });
 
-  test('bounty claim route derives claimType, tokenAddress & chain strictly from DB campaign', () => {
+  test('bounty claim route derives claimType, tokenAddress & chain strictly from DB campaign', async () => {
     const claimSrc = readSrc('app/api/launchpad/bounty/claim/route.ts');
     expect(claimSrc).toContain('bounty_campaigns');
+    expect(claimSrc).toContain('CAMPAIGN_NOT_FOUND');
     expect(claimSrc).toContain('FirecrawlScraperService');
     expect(claimSrc).toContain('isClaimed');
+
+    const { PostgresBountyDbAdapter } = await import('../packages/db/bounty-repo');
+    const mockDb = {
+      getDbPool: () => ({ query: async () => ({ rows: [] }) }) as any,
+      ensureUserEntity: async (_p: any, u: string) => u,
+      isUuid: (v: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v),
+    };
+    const bountyAdapter = new PostgresBountyDbAdapter(mockDb as any);
+    const missing = await bountyAdapter.getCampaign('00000000-0000-0000-0000-000000000999');
+    expect(missing).toBeNull();
+
+    const { TrustEvidenceService } = await import('../packages/social/trust-evidence-service');
+    const trustSvc = new TrustEvidenceService({ query: async () => { throw new Error('Should not query non-UUID'); } } as any);
+    expect(await trustSvc.getProfile('usr-0x12345678')).toBeNull();
   });
 });
 
