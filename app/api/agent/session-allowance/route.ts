@@ -70,6 +70,10 @@ export async function GET(req: NextRequest) {
            WHERE actor_id = $1
              AND action IN ('SESSION_ALLOWANCE_EIP712_SIGNED', 'SESSION_ALLOWANCE_EIP712_REVOKED')
              AND payload_after IS NOT NULL
+             AND (
+               action = 'SESSION_ALLOWANCE_EIP712_REVOKED'
+               OR NULLIF(payload_after->>'digest', '') IS NOT NULL
+             )
            ORDER BY created_at DESC
            LIMIT 1`,
           [validUserId]
@@ -295,16 +299,16 @@ export async function POST(req: NextRequest) {
           );
         }
       }
+    } else {
+      await defaultBillingDbAdapter
+        .createAuditLog(
+          auth.walletAddress,
+          'SESSION_ALLOWANCE_PREPARED',
+          validated.delegateAddress,
+          auditSummary
+        )
+        .catch(() => {});
     }
-
-    await defaultBillingDbAdapter
-      .createAuditLog(
-        auth.walletAddress,
-        signatureVerified ? 'SESSION_ALLOWANCE_EIP712_SIGNED' : 'SESSION_ALLOWANCE_PREPARED',
-        validated.delegateAddress,
-        auditSummary
-      )
-      .catch(() => {});
 
     return NextResponse.json(
       {

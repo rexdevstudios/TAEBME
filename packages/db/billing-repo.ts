@@ -1985,17 +1985,15 @@ export class PostgresBillingDbAdapter implements BillingDbAdapter {
           ? entityId
           : null;
       await pool.query(
-        `INSERT INTO audit_logs (id, actor_id, action, entity_id, payload_after, created_at)
-         VALUES ($1, $2::uuid, $3, $4::uuid, $5::jsonb, NOW())`,
+        `INSERT INTO audit_logs (id, actor_id, action, entity_id, payload_after, reason, created_at)
+         VALUES ($1, $2::uuid, $3, $4::uuid, $5::jsonb, $6, NOW())`,
         [
           crypto.randomUUID(),
           validActorId,
           action,
           validEntityId,
-          JSON.stringify({
-            entityRef: entityId ?? null,
-            reason: reason ?? null,
-          }),
+          entityId && !validEntityId ? JSON.stringify({ entityRef: entityId }) : null,
+          reason ?? null,
         ]
       );
     } catch (err: any) {

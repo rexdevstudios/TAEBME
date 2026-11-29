@@ -105,8 +105,10 @@ describe('Phase FY — SIM-02: Identity Reconciliation & Social Proof Integrity'
   test('verify-farcaster and verify-lens persist audit trail via defaultBillingDbAdapter', () => {
     const fcSrc = readSrc('app/api/social/verify-farcaster/route.ts');
     const lensSrc = readSrc('app/api/social/verify-lens/route.ts');
+    const saSrc = readSrc('app/api/agent/session-allowance/route.ts');
     expect(fcSrc).toContain('WEB3_SOCIAL_VERIFIED_FARCASTER');
     expect(lensSrc).toContain('WEB3_SOCIAL_VERIFIED_LENS');
+    expect(saSrc).toContain("NULLIF(payload_after->>'digest', '') IS NOT NULL");
   });
 
   test('bounty claim route derives claimType, tokenAddress & chain strictly from DB campaign', () => {
