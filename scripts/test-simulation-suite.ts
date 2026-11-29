@@ -1935,6 +1935,24 @@ async function runSimulationSuite() {
     'Phase GB decouples BANKR_BASE_QUOTE_TOKENS from server credential-vault (crypto/ethers) and deduplicates Home /api/launchpad/tokens fetch'
   );
 
+  // -------------------------------------------------------------------------
+  // SCENARIO 71: Phase GC Core Web Vitals (next/font), SEO & 9-Page UI Smoke
+  // -------------------------------------------------------------------------
+  console.log('\n--- [SCENARIO 71: Phase GC Core Web Vitals (next/font), SEO & 9-Page UI Smoke] ---');
+  const gcCss = fzFs.readFileSync(fzPath.join(process.cwd(), 'app/globals.css'), 'utf-8');
+  const gcLayout = fzFs.readFileSync(fzPath.join(process.cwd(), 'app/layout.tsx'), 'utf-8');
+  const { default: gcRobots } = await import('../app/robots');
+  const { default: gcSitemap } = await import('../app/sitemap');
+  const { CEX_UI_ROUTE_CONTRACTS: gcContracts } = await import('../packages/shared/ui-smoke-contract');
+  assert(
+    !gcCss.includes("@import url('https://fonts.googleapis.com") &&
+      gcLayout.includes("from 'next/font/google'") &&
+      gcRobots().sitemap === 'https://pndigi.site/sitemap.xml' &&
+      gcSitemap().length === 10 &&
+      gcContracts.length === 9,
+    'Phase GC eliminates render-blocking Google Fonts @import, adds robots.txt + sitemap.xml, and expands UI Smoke contract to all 9 core pages'
+  );
+
   console.log('\n================================================================');
   console.log(`  🎉 SIMULATION SUITE COMPLETED: ${passed} PASSED, ${failed} FAILED`);
   console.log('================================================================\n');

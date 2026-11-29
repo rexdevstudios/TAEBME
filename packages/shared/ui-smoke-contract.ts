@@ -64,6 +64,20 @@ export const CEX_UI_ROUTE_CONTRACTS: readonly UiRouteSmokeContract[] = [
     requiredMarkers: ['KOL Hub', 'Active Bounties'],
   },
   {
+    path: '/prop',
+    label: 'Proof-of-Skill Prop Trading Cup',
+    requiresTabList: false,
+    minTabs: 0,
+    requiredMarkers: ['Verified Trader', 'Paper Equity'],
+  },
+  {
+    path: '/leaderboard',
+    label: 'Global Verified Leaderboard',
+    requiresTabList: true,
+    minTabs: 3,
+    requiredMarkers: ['Global Leaderboard', 'Genesis Pioneer'],
+  },
+  {
     path: '/transparency',
     label: 'Platform Transparency & On-Chain Revenue',
     requiresTabList: false,

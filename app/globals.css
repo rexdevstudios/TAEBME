@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Inter:wght@300;400;500;600;700&display=swap');
+/* Fonts self-hosted via next/font/google in app/layout.tsx (--font-jakarta, --font-inter) */
 
 :root {
   /* POOLNET Swiss Fintech Minimalist — Matte Obsidian Dark Default */
@@ -328,7 +328,7 @@
 
 body {
   margin: 0;
-  font-family: 'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, sans-serif;
+  font-family: var(--font-jakarta), var(--font-inter), system-ui, -apple-system, sans-serif;
   background-color: var(--color-background);
   color: var(--color-foreground);
   min-height: 100vh;
@@ -561,7 +561,7 @@ a {
 
 /* PoolNet Brand Text (Gemini Gradient) */
 .poolnet-brand {
-  font-family: 'Plus Jakarta Sans', 'Inter', system-ui, sans-serif;
+  font-family: var(--font-jakarta), var(--font-inter), system-ui, sans-serif;
   font-weight: 800;
   letter-spacing: -0.4px;
   background: linear-gradient(135deg, #4285F4 0%, #9B72CB 55%, #D96570 100%);
