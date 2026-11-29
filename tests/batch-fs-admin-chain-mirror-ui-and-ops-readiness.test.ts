@@ -14,9 +14,9 @@ describe('Phase FS: Admin chainEventsMirror UI Card & Operational Go-Live Readin
     expect(src).toContain('lastIndexedBlock');
   });
 
-  test('[FS2] Cloudflare Worker & Mainnet preflight runbook stay opt-in until Base Mainnet contract is live', () => {
+  test('[FS2] Cloudflare Worker enables execution pulse and chain-events pulse for deployed launchpad mirror', () => {
     const wrangler = fs.readFileSync(path.join(ROOT, 'workers/cloudflare-autopilot-cron/wrangler.jsonc'), 'utf-8');
     expect(wrangler).toContain('"ENABLE_EXECUTION_PULSE": "1"');
-    expect(wrangler).not.toContain('"ENABLE_CHAIN_EVENTS_PULSE": "1"');
+    expect(wrangler).toContain('"ENABLE_CHAIN_EVENTS_PULSE": "1"');
   });
 });

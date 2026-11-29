@@ -4,12 +4,15 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-11-23",
   "triggers": {
-    "crons": ["*/5 * * * *"]
+    "crons": [
+      "*/5 * * * *"
+    ]
   },
   "vars": {
     "TESTNET_ORIGIN": "https://testnet.pndigi.site",
     "PROD_ORIGIN": "https://pndigi.site",
-    "ENABLE_EXECUTION_PULSE": "1"
+    "ENABLE_EXECUTION_PULSE": "1",
+    "ENABLE_CHAIN_EVENTS_PULSE": "1"
   },
   "observability": {
     "enabled": true,

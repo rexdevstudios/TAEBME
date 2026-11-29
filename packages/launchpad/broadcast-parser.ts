@@ -45,8 +45,8 @@ function parseBlockNumber(raw: unknown): number | null {
 
 export function resolveDefaultBroadcastPath(network: SupportedDeployNetwork): string {
   return network === 'base-mainnet'
-    ? 'contracts/broadcast/DeployBaseMainnet.s.sol/8453/run-latest.json'
-    : 'contracts/broadcast/DeployBaseSepolia.s.sol/84532/run-latest.json';
+    ? 'broadcast/DeployBaseMainnet.s.sol/8453/run-latest.json'
+    : 'broadcast/DeployBaseSepolia.s.sol/84532/run-latest.json';
 }
 
 /**
