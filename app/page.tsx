@@ -263,6 +263,7 @@ export default function OverviewPage() {
           isConnecting={isConnecting}
           connectError={connectError}
           onConnectMetaMask={handleGuestConnect}
+          initialTokens={activeLaunches}
         />
 
         {/* ── PUBLIC FREE-MINT GENESIS PIONEER SBT & REFERRAL LEADERBOARD (Phase DG) ── */}

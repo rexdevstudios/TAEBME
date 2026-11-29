@@ -178,7 +178,7 @@ async function runSimulationSuite() {
   const verifyPing = await verifyByokLlmKeyLive({
     provider: 'ANTHROPIC',
     apiKey: 'sk-ant-sim-key-999',
-    fetchImpl: (async () => new Response(JSON.stringify({ data: [] }), { status: 200 })) as typeof fetch,
+    fetchImpl: (async () => new Response(JSON.stringify({ data: [] }), { status: 200 })) as unknown as typeof fetch,
   });
   assert(verifyPing.connected === true && verifyPing.statusCode === 200, 'Zero-token live verifier succeeds on HTTP 200');
 
@@ -197,7 +197,7 @@ async function runSimulationSuite() {
         ],
       }),
       { status: 200 }
-    )) as typeof fetch;
+    )) as unknown as typeof fetch;
   try {
     const note = await generateMarketAdvisoryNote(
       {
@@ -205,7 +205,7 @@ async function runSimulationSuite() {
         computedConfidenceScore: 0.84,
         rationale: 'Breakout confirmed',
         riskFlags: [],
-        inputs: { webSentiment: 'BULLISH', counterpartyRisk: 'LOW', marketVolatility: 'NORMAL', volumeAnomaly: false },
+        inputs: { webSentiment: 'POSITIVE', counterpartyRisk: 'CLEAR', marketVolatility: 'MEDIUM', volumeAnomaly: false, macroSentiment: 'BULLISH' },
         computedAt: new Date().toISOString(),
       },
       {
@@ -271,13 +271,12 @@ async function runSimulationSuite() {
   const effLimits = computeEffectiveUserRiskLimits({
     planId: 'TRADER',
     userPolicy: {
-      userId: 'sim-user',
       maxOrderValueUsd: 5000,
       maxDailyLossUsd: 400,
       maxSlippagePct: 1.5,
       allowedSymbols: ['BTCUSDT', 'ETHUSDT'],
     },
-    platformGlobal: { maxOrderValueUsd: 10000, maxDailyLossUsd: 1000, maxSlippagePct: 3.0 },
+    platformGlobalCap: { maxOrderValueUsd: 10000, maxDailyLossUsd: 1000, maxSlippagePct: 3.0 },
   });
   assert(effLimits.maxOrderValueUsd === 5000 && effLimits.maxDailyLossUsd === 400, 'User personal risk limits clamp strictly below tier & global caps');
 
@@ -291,7 +290,7 @@ async function runSimulationSuite() {
   assert(exposure.currentDailyLossUsd === 500 && exposure.currentOpenPositions === 1, '24h exposure computes deterministic realized daily loss ($500) & open intents (1)');
 
   const blockedByLoss = TradingRiskGate.evaluateIntent(
-    { userId: 'sim-user', stage: 'LIVE', symbol: 'BTCUSDT', side: 'BUY', type: 'MARKET', quantity: 0.01, price: 30000 },
+    { userId: 'sim-user', stage: 'LIVE', symbol: 'BTCUSDT', side: 'BUY', type: 'MARKET', quantity: 0.01, price: 30000, maxSlippagePct: 1.0, idempotencyKey: 'sim-loss-block-1' },
     { maxOrderValueUsd: effLimits.maxOrderValueUsd, maxDailyLossUsd: effLimits.maxDailyLossUsd, currentDailyLossUsd: exposure.currentDailyLossUsd, maxOpenPositions: 5, currentOpenPositions: 1 },
     { planId: 'TRADER', hasLiveTrading: true },
     []
@@ -310,7 +309,7 @@ async function runSimulationSuite() {
       const parsed = JSON.parse(String(init?.body || '{}'));
       webhookDeliveredEvent = String(parsed.content || '');
       return new Response('ok', { status: 204 });
-    }) as typeof fetch,
+    }) as unknown as typeof fetch,
   });
   assert(whOk.delivered && webhookDeliveredEvent.includes('ORDER_APPROVED'), 'Discord webhook receives ORDER_APPROVED alert cleanly');
 
@@ -956,7 +955,7 @@ async function runSimulationSuite() {
       PROD_ORIGIN: 'https://pndigi.site',
       CRON_SECRET_PROD: 'sim_prod_cron_secret_123456',
     },
-    (async () => new Response(JSON.stringify({ success: true }), { status: 200 })) as typeof fetch
+    (async () => new Response(JSON.stringify({ success: true }), { status: 200 })) as unknown as typeof fetch
   );
   assert(
     boResults.length === 4 && boResults.every((r) => r.ok && r.status === 200),
@@ -1916,6 +1915,24 @@ async function runSimulationSuite() {
       gaQuoteRes.estimatedOutFormatted === '125.50' &&
       gaNormChain('base-mainnet') === 'base',
     'Phase GA removes top-level ethers runtime import from web3-provider while preserving exact BigInt decimal scaling and chain normalization'
+  );
+
+  // -------------------------------------------------------------------------
+  // SCENARIO 70: Phase GB Launchpad Zero-Crypto Bundle & Home Fetch Dedup
+  // -------------------------------------------------------------------------
+  console.log('\n--- [SCENARIO 70: Phase GB Launchpad Zero-Crypto Bundle & Home Fetch Dedup] ---');
+  const { BANKR_BASE_QUOTE_TOKENS: gbQuoteTokens } = await import('../packages/launchpad/bankr-constants');
+  const { BANKR_BASE_QUOTE_TOKENS: gbReexported } = await import('../packages/launchpad/bankr-client');
+  const gbLaunchpadSrc = fzFs.readFileSync(fzPath.join(process.cwd(), 'app/launchpad/page.tsx'), 'utf-8');
+  const gbHeroSrc = fzFs.readFileSync(fzPath.join(process.cwd(), 'app/components/LandingHeroMotion.tsx'), 'utf-8');
+  assert(
+    gbQuoteTokens.length === 5 &&
+      gbQuoteTokens === gbReexported &&
+      gbLaunchpadSrc.includes('@packages/launchpad/bankr-constants') &&
+      !gbLaunchpadSrc.includes('@packages/launchpad/bankr-client') &&
+      gbHeroSrc.includes('initialTokens') &&
+      gbHeroSrc.includes('new AbortController()'),
+    'Phase GB decouples BANKR_BASE_QUOTE_TOKENS from server credential-vault (crypto/ethers) and deduplicates Home /api/launchpad/tokens fetch'
   );
 
   console.log('\n================================================================');

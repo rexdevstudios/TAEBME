@@ -3,7 +3,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
 import dynamic from 'next/dynamic';
-import { BANKR_BASE_QUOTE_TOKENS } from '@packages/launchpad/bankr-client';
+import { BANKR_BASE_QUOTE_TOKENS } from '@packages/launchpad/bankr-constants';
 import { useAuth } from '../context/AuthContext';
 import { useLocale } from '../context/LocaleContext';
 import { Rocket, ShieldAlert, FileText, CheckCircle2, AlertTriangle, TrendingUp, Scale, Wallet, Users, Tag, Sparkles, Coins, Zap, Search, Copy, Check, LayoutGrid, List } from 'lucide-react';

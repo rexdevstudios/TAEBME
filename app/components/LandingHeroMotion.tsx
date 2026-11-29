@@ -13,6 +13,7 @@ interface LandingHeroMotionProps {
   isConnecting: boolean;
   connectError: string | null;
   onConnectMetaMask: () => Promise<void>;
+  initialTokens?: Array<{ ticker: string; name: string; chain: string; contractAddress: string }>;
 }
 
 /**
@@ -27,13 +28,21 @@ export function LandingHeroMotion({
   isConnecting,
   connectError,
   onConnectMetaMask,
+  initialTokens,
 }: LandingHeroMotionProps) {
   const { tr } = useLocale();
   const containerRef = useRef<HTMLDivElement>(null);
-  const [liveTokens, setLiveTokens] = useState<Array<{ ticker: string; name: string; chain: string; contractAddress: string }>>([]);
+  const [liveTokens, setLiveTokens] = useState<Array<{ ticker: string; name: string; chain: string; contractAddress: string }>>(
+    () => (Array.isArray(initialTokens) ? initialTokens.slice(0, 8) : [])
+  );
 
   useEffect(() => {
-    fetch('/api/launchpad/tokens')
+    if (Array.isArray(initialTokens)) {
+      setLiveTokens(initialTokens.slice(0, 8));
+      return;
+    }
+    const controller = new AbortController();
+    fetch('/api/launchpad/tokens', { signal: controller.signal })
       .then((r) => r.json())
       .then((json) => {
         if (json.success && Array.isArray(json.data) && json.data.length > 0) {
@@ -41,7 +50,8 @@ export function LandingHeroMotion({
         }
       })
       .catch(() => {});
-  }, []);
+    return () => controller.abort();
+  }, [initialTokens]);
 
   useGSAP(
     () => {
