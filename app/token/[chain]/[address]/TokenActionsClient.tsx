@@ -2,7 +2,6 @@
 
 import React, { useState, useEffect } from 'react';
 import { Copy, Check, Wallet, ArrowDown, ExternalLink, Zap } from 'lucide-react';
-import { ethers } from 'ethers';
 import {
   getContractConfiguration,
   ensureBaseNetwork,
@@ -46,8 +45,8 @@ export default function TokenActionsClient({
   useEffect(() => {
     if (typeof window !== 'undefined') {
       const ref = new URLSearchParams(window.location.search).get('ref');
-      if (ref && ethers.isAddress(ref)) {
-        setReferralWallet(ref);
+      if (ref && /^0x[a-fA-F0-9]{40}$/.test(ref.trim())) {
+        setReferralWallet(ref.trim());
       }
     }
   }, []);
@@ -90,8 +89,9 @@ export default function TokenActionsClient({
         return;
       }
 
+      const { ethers } = await import('ethers');
       const signer = await getBrowserSigner();
-      const contract = getLaunchpadContract(signer, launchpadContractAddress);
+      const contract = await getLaunchpadContract(signer, launchpadContractAddress);
       const tokenAddr = ethers.getAddress(contractAddress);
       const userBudgetWei = ethers.parseEther(swapAmount);
       let tokenAmtWei = ethers.parseEther(String(Math.max(1, Math.floor(ethVal * 2500000))));

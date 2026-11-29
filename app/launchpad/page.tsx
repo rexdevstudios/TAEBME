@@ -52,7 +52,7 @@ const BankrKeyVaultPanel = dynamic(
   { ssr: false }
 );
 import { resolveEvmChainIdFromNetwork } from '@packages/intelligence/onchain-insider-guard';
-import { normalizeChainName } from '@packages/shared/token-identifier';
+import { normalizeChainName } from '@packages/shared/chain-normalizer';
 import {
   filterAndSortLaunchTokens,
   normalizeDiscoveryChain,
@@ -491,7 +491,7 @@ export default function LaunchpadPage() {
       // 5. Real Contract Call via MetaMask Signer
       setOnChainFeedback(`Menyiapkan pendaftaran token on-chain di ${chainName}...`);
       const signer = await getBrowserSigner();
-      const contract = getLaunchpadContract(signer, ssotFactoryAddress);
+      const contract = await getLaunchpadContract(signer, ssotFactoryAddress);
 
       const verifiedTokenAddress = ethers.getAddress(trimmedTokenAddr);
       const totalSupplyWei = ethers.parseEther('1000000000');

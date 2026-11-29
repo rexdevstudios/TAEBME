@@ -1889,6 +1889,35 @@ async function runSimulationSuite() {
     'Phase FZ returns [] for empty DB bounty queries, caches+invalidates public APIs via Upstash Redis, removes KOL window.alert(), and splits heavy page bundles via next/dynamic'
   );
 
+  // -------------------------------------------------------------------------
+  // SCENARIO 69: Phase GA Zero-Ethers First Load JS Decoupling
+  // -------------------------------------------------------------------------
+  console.log('\n--- [SCENARIO 69: Phase GA Zero-Ethers First Load JS Decoupling] ---');
+  const { resolveDexSellAmountAtomic: gaResolveSell, formatDexQuoteOutputSummary: gaFormatQuote } = await import(
+    '../packages/launchpad/web3-provider'
+  );
+  const { normalizeChainName: gaNormChain } = await import('../packages/shared/chain-normalizer');
+  const gaWeb3Src = fzFs.readFileSync(fzPath.join(process.cwd(), 'packages/launchpad/web3-provider.ts'), 'utf-8');
+  const gaSellRes = gaResolveSell({
+    side: 'SELL',
+    quantity: 2.5,
+    chainId: 8453,
+    tokenAddress: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
+  });
+  const gaQuoteRes = gaFormatQuote({
+    side: 'BUY',
+    chainId: 8453,
+    tokenAddress: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
+    buyAmountAtomic: '125500000',
+  });
+  assert(
+    !gaWeb3Src.includes("import { ethers } from 'ethers'") &&
+      gaSellRes.sellAmountAtomic === '2500000' &&
+      gaQuoteRes.estimatedOutFormatted === '125.50' &&
+      gaNormChain('base-mainnet') === 'base',
+    'Phase GA removes top-level ethers runtime import from web3-provider while preserving exact BigInt decimal scaling and chain normalization'
+  );
+
   console.log('\n================================================================');
   console.log(`  🎉 SIMULATION SUITE COMPLETED: ${passed} PASSED, ${failed} FAILED`);
   console.log('================================================================\n');

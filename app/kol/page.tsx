@@ -460,7 +460,7 @@ export default function KolHubPage() {
       // 4. Real Web3 Transaction via MetaMask Signer
       setClaimFeedback('Menunggu konfirmasi transaksi di MetaMask...');
       const signer = await getBrowserSigner();
-      const contract = getLaunchpadContract(signer);
+      const contract = await getLaunchpadContract(signer);
 
       const targetToken =
         merkleProofData.tokenAddress && merkleProofData.tokenAddress !== '0x0000000000000000000000000000000000000000'

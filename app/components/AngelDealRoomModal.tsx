@@ -107,7 +107,7 @@ export const AngelDealRoomModal: React.FC<AngelDealRoomModalProps> = ({
       // 3. Real Web3 Execution via MetaMask Signer
       setActionFeedback('Menghitung estimasi biaya pembelian...');
       const signer = await getBrowserSigner();
-      const contract = getLaunchpadContract(signer);
+      const contract = await getLaunchpadContract(signer);
 
       const tokenAmountWei = ethers.parseEther(allocationAmount || '1000');
       const costWei = await contract.calculateCost(targetToken, tokenAmountWei);

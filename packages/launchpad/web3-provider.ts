@@ -3,9 +3,34 @@
 // Aligned with SSOT, AGENTS.md, Rule 6, 7, 8, 9 of Forensic Architecture
 // ============================================================================
 
-import { ethers } from 'ethers';
+import type { ethers } from 'ethers';
 import { BONDING_CURVE_LAUNCHPAD_ABI } from './contracts/BondingCurveLaunchpadAbi';
 import { getEnvironmentConfig, validateChainAndContractConsistency } from '../shared/env-config';
+
+function isValidEvmHexAddress(value: unknown): value is string {
+  return typeof value === 'string' && /^0x[a-fA-F0-9]{40}$/.test(value.trim());
+}
+
+function parseDecimalUnits(value: string, decimals: number): bigint {
+  const clean = value.trim();
+  if (!/^\d+(\.\d+)?$/.test(clean)) {
+    throw new Error(`INVALID_DECIMAL_AMOUNT: ${value}`);
+  }
+  const [intPart, fracPart = ''] = clean.split('.');
+  const paddedFrac = fracPart.slice(0, decimals).padEnd(decimals, '0');
+  const combined = `${intPart}${paddedFrac}`.replace(/^0+/, '') || '0';
+  return BigInt(combined);
+}
+
+function formatDecimalUnits(value: bigint, decimals: number): string {
+  const neg = value < 0n;
+  const abs = neg ? -value : value;
+  const str = abs.toString().padStart(decimals + 1, '0');
+  if (decimals <= 0) return `${neg ? '-' : ''}${str}`;
+  const intPart = str.slice(0, -decimals);
+  const fracPart = str.slice(-decimals).replace(/0+$/, '');
+  return `${neg ? '-' : ''}${intPart}${fracPart ? `.${fracPart}` : ''}`;
+}
 
 export interface ChainConfig {
   chainId: number;
@@ -102,7 +127,7 @@ export function getContractConfiguration(overrideAddress?: string | null): Contr
     };
   }
 
-  if (!ethers.isAddress(envAddress)) {
+  if (!isValidEvmHexAddress(envAddress)) {
     return {
       isConfigured: false,
       status: 'BLOCKED_INVALID_ADDRESS',
@@ -114,7 +139,7 @@ export function getContractConfiguration(overrideAddress?: string | null): Contr
   return {
     isConfigured: true,
     status: 'CONFIGURED',
-    contractAddress: ethers.getAddress(envAddress),
+    contractAddress: envAddress,
     message: 'Alamat smart contract terverifikasi.',
   };
 }
@@ -137,31 +162,35 @@ export function resolveBrowserEthereumProvider(): any | null {
 }
 
 /**
- * Returns an ethers BrowserProvider instance connected to the resolved EIP-1193 provider.
+ * Returns an ethers BrowserProvider instance connected to the resolved EIP-1193 provider (lazy-loaded).
  */
-export function getBrowserProvider(): ethers.BrowserProvider {
+export async function getBrowserProvider(): Promise<ethers.BrowserProvider> {
   const ethereum = resolveBrowserEthereumProvider();
   if (!ethereum) {
     throw new Error('WALLET_NOT_DETECTED: Ekstensi MetaMask atau dompet Web3 EIP-1193 tidak ditemukan.');
   }
-  return new ethers.BrowserProvider(ethereum);
+  const { BrowserProvider } = await import('ethers');
+  return new BrowserProvider(ethereum);
 }
 
 /**
  * Returns a signer from the browser wallet.
  */
 export async function getBrowserSigner(): Promise<ethers.JsonRpcSigner> {
-  const provider = getBrowserProvider();
+  const provider = await getBrowserProvider();
   return provider.getSigner();
 }
 
 /**
- * Reads current chainId from the connected browser wallet.
+ * Reads current chainId from the connected browser wallet (zero ethers dependency).
  */
 export async function getCurrentChainId(): Promise<number> {
-  const provider = getBrowserProvider();
-  const network = await provider.getNetwork();
-  return Number(network.chainId);
+  const ethereum = resolveBrowserEthereumProvider();
+  if (!ethereum) {
+    throw new Error('WALLET_NOT_DETECTED: Ekstensi MetaMask atau dompet Web3 EIP-1193 tidak ditemukan.');
+  }
+  const hexChain: string = await ethereum.request({ method: 'eth_chainId' });
+  return parseInt(hexChain, 16);
 }
 
 function isUnrecognizedChainError(err: any): boolean {
@@ -700,12 +729,12 @@ export function resolveDexSellAmountAtomic(params: {
   const fixedStr = safeQty.toFixed(Math.min(sellTokenDecimals, 8)).replace(/\.?0+$/, '') || '0.01';
   try {
     return {
-      sellAmountAtomic: ethers.parseUnits(fixedStr, sellTokenDecimals).toString(),
+      sellAmountAtomic: parseDecimalUnits(fixedStr, sellTokenDecimals).toString(),
       sellTokenDecimals,
     };
   } catch {
     return {
-      sellAmountAtomic: ethers.parseUnits('0.01', sellTokenDecimals).toString(),
+      sellAmountAtomic: parseDecimalUnits('0.01', sellTokenDecimals).toString(),
       sellTokenDecimals,
     };
   }
@@ -741,7 +770,7 @@ export function formatDexQuoteOutputSummary(params: {
     try {
       const bi = BigInt(raw);
       if (bi <= 0n) return '0';
-      const formatted = ethers.formatUnits(bi, buyTokenDecimals);
+      const formatted = formatDecimalUnits(bi, buyTokenDecimals);
       const num = Number(formatted);
       if (!Number.isFinite(num) || num <= 0) return formatted;
       if (num >= 100) return num.toFixed(2);
@@ -818,18 +847,19 @@ export async function ensureEvmNetwork(
 }
 
 /**
- * Instantiates the BondingCurveLaunchpad contract with a verified deployment address.
+ * Instantiates the BondingCurveLaunchpad contract with a verified deployment address (lazy-loaded).
  * Throws an explicit error if the contract is not verified or blocked.
  */
-export function getLaunchpadContract(
+export async function getLaunchpadContract(
   signerOrProvider: ethers.Signer | ethers.Provider,
   overrideAddress?: string | null
-): ethers.Contract {
+): Promise<ethers.Contract> {
   const config = getContractConfiguration(overrideAddress);
   if (!config.isConfigured || !config.contractAddress) {
     throw new Error(config.message);
   }
-  return new ethers.Contract(config.contractAddress, BONDING_CURVE_LAUNCHPAD_ABI, signerOrProvider);
+  const { Contract } = await import('ethers');
+  return new Contract(config.contractAddress, BONDING_CURVE_LAUNCHPAD_ABI, signerOrProvider);
 }
 
 /**
@@ -936,7 +966,7 @@ export async function sendAndConfirmBaseEthPayment(params: {
   if (!eth) {
     return { ok: false, error: 'Dompet Web3 (MetaMask) tidak terdeteksi di browser ini.' };
   }
-  if (!ethers.isAddress(params.to)) {
+  if (!isValidEvmHexAddress(params.to)) {
     return { ok: false, error: 'Alamat treasury tujuan tidak valid.' };
   }
 
@@ -959,7 +989,7 @@ export async function sendAndConfirmBaseEthPayment(params: {
     params.onStatus?.('Menunggu persetujuan transaksi di MetaMask (Base L2)...');
     const txHash: string = await eth.request({
       method: 'eth_sendTransaction',
-      params: [{ from, to: ethers.getAddress(params.to), value: params.valueWeiHex, gas: '0x5208' }],
+      params: [{ from, to: params.to.trim(), value: params.valueWeiHex, gas: '0x5208' }],
     });
 
     if (!txHash || !/^0x[a-fA-F0-9]{64}$/.test(txHash)) {

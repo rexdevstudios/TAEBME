@@ -212,7 +212,7 @@ export function AdminMerkleSnapshotPanel({
 
       setStatusMessage('Menunggu tanda tangan MetaMask untuk setBountyMerkleRoot(tokenAddress, merkleRoot)...');
       const signer = await getBrowserSigner();
-      const contract = getLaunchpadContract(signer);
+      const contract = await getLaunchpadContract(signer);
       const tx = await contract.setBountyMerkleRoot(
         ethers.getAddress(tokenAddress.trim()),
         merkleRoot.trim()
