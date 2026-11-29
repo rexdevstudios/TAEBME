@@ -1980,6 +1980,16 @@ async function runSimulationSuite() {
     'Phase GE upgrades GitHub Actions checkout to v5 (Node 24) and ignores local .agents/ directory cleanly'
   );
 
+  // -------------------------------------------------------------------------
+  // SCENARIO 74: Phase GF Cloudflare Worker Cron Wrangler v4 CI Fix
+  // -------------------------------------------------------------------------
+  console.log('\n--- [SCENARIO 74: Phase GF Cloudflare Worker Cron Wrangler v4 CI Fix] ---');
+  const gfCfCi = fzFs.readFileSync(fzPath.join(process.cwd(), '.github/workflows/deploy-cloudflare-cron.yml'), 'utf-8');
+  assert(
+    gfCfCi.includes("wranglerVersion: '4'") && gfCfCi.includes('workingDirectory: workers/cloudflare-autopilot-cron'),
+    'Phase GF pins Wrangler v4 in deploy-cloudflare-cron.yml so wrangler.jsonc deploys cleanly on GitHub Actions'
+  );
+
   console.log('\n================================================================');
   console.log(`  🎉 SIMULATION SUITE COMPLETED: ${passed} PASSED, ${failed} FAILED`);
   console.log('================================================================\n');
