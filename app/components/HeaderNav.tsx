@@ -27,6 +27,7 @@ import {
   Medal,
 } from 'lucide-react';
 import { getNetworkLabel } from '../lib/classifyHostname';
+import { resolveDefaultBaseLaunchpadChain } from '@packages/launchpad/web3-provider';
 
 export default function HeaderNav() {
   const pathname = usePathname();
@@ -92,7 +93,7 @@ export default function HeaderNav() {
 
   const normChainHex = (chainId || '').toLowerCase();
   const isKnownChain = CHAIN_OPTIONS.some((c) => c.hex === normChainHex);
-  const defaultHexForHost = mountedHost === 'testnet.pndigi.site' ? '0x14a34' : '0x2105';
+  const defaultHexForHost = resolveDefaultBaseLaunchpadChain(mountedHost || undefined).fallbackHex;
   const selectedChainHex = normChainHex ? normChainHex : defaultHexForHost;
 
   const truncatedAddress = walletAddress

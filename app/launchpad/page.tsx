@@ -27,6 +27,7 @@ import {
 import {
   getContractConfiguration,
   ensureBaseNetwork,
+  resolveDefaultBaseLaunchpadChain,
   formatApiErrorMessage,
   getBrowserSigner,
   getLaunchpadContract,
@@ -465,9 +466,20 @@ export default function LaunchpadPage() {
       }
 
       const isRobinhood = selectedChain === 'robinhood';
-      const targetChainHex = isRobinhood ? '0x1237' : '0x2105';
-      const targetChainKey = isRobinhood ? 'robinhood-mainnet' : 'base-mainnet';
-      const chainName = isRobinhood ? 'Robinhood Chain L2' : 'Base';
+      const baseDefault = resolveDefaultBaseLaunchpadChain(
+        typeof window !== 'undefined' ? window.location.hostname : undefined
+      );
+      const targetChainHex = isRobinhood ? '0x1237' : baseDefault.fallbackHex;
+      const targetChainKey = isRobinhood
+        ? 'robinhood-mainnet'
+        : baseDefault.isTestnetHost
+          ? 'base-sepolia'
+          : 'base-mainnet';
+      const chainName = isRobinhood
+        ? 'Robinhood Chain L2'
+        : baseDefault.isTestnetHost
+          ? 'Base Sepolia'
+          : 'Base';
       const explorerName = isRobinhood ? 'Blockscout' : 'BaseScan';
 
       const networkCheck = await ensureBaseNetwork(targetChainHex);
@@ -1331,19 +1343,28 @@ export default function LaunchpadPage() {
                 <span className="text-muted">Target Chain:</span>
                 <span style={{ color: selectedChain === 'base' ? 'var(--color-accent)' : '#FFAB00', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
                   <span>
-                    {`${selectedChain.toUpperCase()}-MAINNET`}
+                    {selectedChain === 'base'
+                      ? resolveDefaultBaseLaunchpadChain(
+                          typeof window !== 'undefined' ? window.location.hostname : undefined
+                        ).isTestnetHost
+                        ? 'BASE-SEPOLIA'
+                        : 'BASE-MAINNET'
+                      : `${selectedChain.toUpperCase()}-MAINNET`}
                     {selectedChain === 'base' ? ' (SPONSORED)' : ' (POLICY RESTRICTED)'}
                   </span>
                   <button
                     type="button"
                     onClick={async () => {
+                      const baseDefaultHex = resolveDefaultBaseLaunchpadChain(
+                        typeof window !== 'undefined' ? window.location.hostname : undefined
+                      ).fallbackHex;
                       const hexMap: Record<string, string> = {
-                        base: '0x2105',
+                        base: baseDefaultHex,
                         robinhood: '0x1237',
                         arbitrum: '0xa4b1',
                         arc: '0x13b2',
                       };
-                      const res = await switchNetwork(hexMap[selectedChain] || '0x2105');
+                      const res = await switchNetwork(hexMap[selectedChain] || baseDefaultHex);
                       if (res.success) {
                         setOnChainFeedback(`OK: Jaringan MetaMask berhasil berpindah ke ${selectedChain.toUpperCase()}.`);
                       } else if (res.error) {
