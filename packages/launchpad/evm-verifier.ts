@@ -18,7 +18,7 @@ import {
   type Log,
   type Account,
 } from 'viem';
-import { base, baseSepolia } from 'viem/chains';
+import { base, baseSepolia, bsc, bscTestnet, optimism, polygon } from 'viem/chains';
 
 type EvmLog = Log & { topics?: string[] };
 
@@ -113,12 +113,18 @@ export function resolveEvmRpcUrls(chain = 'base-mainnet'): string[] {
     candidates.push(process.env.ARC_RPC_URL, 'https://rpc.arc.network');
   } else if (normalized === 'ethereum' || normalized === 'eth' || normalized === '1') {
     candidates.push(process.env.ETH_RPC_URL, 'https://ethereum-rpc.publicnode.com', 'https://eth.llamarpc.com');
-  } else if (normalized === 'optimism' || normalized === '10') {
+  } else if (normalized === 'optimism' || normalized === 'optimism-mainnet' || normalized === '10') {
     candidates.push(process.env.OPTIMISM_RPC_URL, 'https://mainnet.optimism.io', 'https://optimism-rpc.publicnode.com');
-  } else if (normalized === 'polygon' || normalized === '137') {
+  } else if (normalized === 'polygon' || normalized === 'polygon-mainnet' || normalized === '137') {
     candidates.push(process.env.POLYGON_RPC_URL, 'https://polygon-bor-rpc.publicnode.com', 'https://polygon-rpc.com');
-  } else if (normalized === 'bsc' || normalized === 'bnb' || normalized === '56') {
+  } else if (normalized === 'bsc' || normalized === 'bsc-mainnet' || normalized === 'bnb' || normalized === '56') {
     candidates.push(process.env.BSC_RPC_URL, 'https://bsc-dataseed.binance.org', 'https://bsc-rpc.publicnode.com');
+  } else if (normalized === 'bsc-testnet' || normalized === '97') {
+    candidates.push(
+      process.env.BSC_TESTNET_RPC_URL,
+      'https://data-seed-prebsc-1-s1.binance.org:8545',
+      'https://bsc-testnet-rpc.publicnode.com'
+    );
   }
 
   return Array.from(
@@ -182,10 +188,42 @@ export function getEvmPublicClient(
     }) as PublicClient;
   }
 
-  if (normalized === 'arc' || normalized === 'arc-mainnet') {
+  if (normalized === 'arc' || normalized === 'arc-mainnet' || normalized === '5042') {
     const urls = resolveEvmRpcUrls('arc-mainnet');
     return createPublicClient({
       chain: arcChain,
+      transport: buildResilientTransport(urls, timeout),
+    }) as PublicClient;
+  }
+
+  if (normalized === 'bsc' || normalized === 'bsc-mainnet' || normalized === 'bnb' || normalized === '56') {
+    const urls = resolveEvmRpcUrls('bsc-mainnet');
+    return createPublicClient({
+      chain: bsc,
+      transport: buildResilientTransport(urls, timeout),
+    }) as PublicClient;
+  }
+
+  if (normalized === 'bsc-testnet' || normalized === '97') {
+    const urls = resolveEvmRpcUrls('bsc-testnet');
+    return createPublicClient({
+      chain: bscTestnet,
+      transport: buildResilientTransport(urls, timeout),
+    }) as PublicClient;
+  }
+
+  if (normalized === 'optimism' || normalized === 'optimism-mainnet' || normalized === '10') {
+    const urls = resolveEvmRpcUrls('optimism-mainnet');
+    return createPublicClient({
+      chain: optimism,
+      transport: buildResilientTransport(urls, timeout),
+    }) as PublicClient;
+  }
+
+  if (normalized === 'polygon' || normalized === 'polygon-mainnet' || normalized === '137') {
+    const urls = resolveEvmRpcUrls('polygon-mainnet');
+    return createPublicClient({
+      chain: polygon,
       transport: buildResilientTransport(urls, timeout),
     }) as PublicClient;
   }
