@@ -19,6 +19,10 @@ jobs:
       APP_ENV: test
       BYTEDANCE_ARK_API_KEY: mock_ci_ark
       GEMINI_API_KEY: mock_ci_gemini
+      FIRECRAWL_API_KEY: mock_ci_firecrawl
+      PINATA_JWT: mock_ci_pinata_jwt
+      EVM_PRIVATE_KEY: '0x0000000000000000000000000000000000000000000000000000000000000001'
+      SOLANA_PRIVATE_KEY: '1111111111111111111111111111111111111111111111111111111111111111'
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
