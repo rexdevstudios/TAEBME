@@ -1990,6 +1990,33 @@ async function runSimulationSuite() {
     'Phase GF pins Wrangler v4 in deploy-cloudflare-cron.yml so wrangler.jsonc deploys cleanly on GitHub Actions'
   );
 
+  // -------------------------------------------------------------------------
+  // SCENARIO 75: Phase GG Sepolia Deploy Script, Broadcast Auto-Wirer & Zero-Alert UI
+  // -------------------------------------------------------------------------
+  console.log('\n--- [SCENARIO 75: Phase GG Sepolia Deploy Script, Broadcast Auto-Wirer & Zero-Alert UI] ---');
+  const { parseFoundryBroadcastJson: ggParse } = await import('../packages/launchpad/broadcast-parser');
+  const ggParsed = ggParse(
+    {
+      transactions: [
+        {
+          contractName: 'BondingCurveLaunchpadCore',
+          contractAddress: '0x2000000000000000000000000000000000000002',
+          hash: '0xdead',
+        },
+      ],
+      receipts: [{ transactionHash: '0xdead', blockNumber: '0x2710' }],
+    },
+    'base-sepolia'
+  );
+  const ggHeaderSrc = fzFs.readFileSync(fzPath.join(process.cwd(), 'app/components/HeaderNav.tsx'), 'utf-8');
+  assert(
+    ggParsed.deployBlock === 10000 &&
+      ggParsed.envVars.ENABLE_CHAIN_EVENTS_PULSE === '1' &&
+      !ggHeaderSrc.includes('alert(') &&
+      fzFs.existsSync(fzPath.join(process.cwd(), 'contracts/script/DeployBaseSepolia.s.sol')),
+    'Phase GG parses Foundry broadcast artifacts into env values, provides atomic Base Sepolia deploy script, and eliminates all blocking alert() calls'
+  );
+
   console.log('\n================================================================');
   console.log(`  🎉 SIMULATION SUITE COMPLETED: ${passed} PASSED, ${failed} FAILED`);
   console.log('================================================================\n');

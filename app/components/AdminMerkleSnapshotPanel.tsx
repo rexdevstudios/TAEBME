@@ -1,7 +1,6 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { ethers } from 'ethers';
 import { ShieldAlert, CheckCircle2, AlertTriangle, Lock, Send, Layers } from 'lucide-react';
 import {
   getContractConfiguration,
@@ -57,7 +56,7 @@ export function AdminMerkleSnapshotPanel({
       const first = validLaunches[0];
       const lid = first.launchId || first.id || '';
       setSelectedLaunchId(lid);
-      if (first.contractAddress && ethers.isAddress(first.contractAddress)) {
+      if (first.contractAddress && /^0x[a-fA-F0-9]{40}$/.test(first.contractAddress.trim())) {
         setTokenAddress(first.contractAddress);
       }
     }
@@ -68,7 +67,7 @@ export function AdminMerkleSnapshotPanel({
   const handleLaunchSelection = (lid: string) => {
     setSelectedLaunchId(lid);
     const found = validLaunches.find((t) => (t.launchId || t.id) === lid);
-    if (found?.contractAddress && ethers.isAddress(found.contractAddress)) {
+    if (found?.contractAddress && /^0x[a-fA-F0-9]{40}$/.test(found.contractAddress.trim())) {
       setTokenAddress(found.contractAddress);
     }
   };
@@ -184,7 +183,7 @@ export function AdminMerkleSnapshotPanel({
       setErrorMessage('Hubungkan dompet Web3 MetaMask (Contract Owner) terlebih dahulu.');
       return;
     }
-    if (!ethers.isAddress(tokenAddress.trim())) {
+    if (!/^0x[a-fA-F0-9]{40}$/.test(tokenAddress.trim())) {
       setErrorMessage('Alamat ERC-20 Token tidak valid. Pilih token launch atau masukkan alamat 0x... yang valid.');
       return;
     }
@@ -211,6 +210,7 @@ export function AdminMerkleSnapshotPanel({
       }
 
       setStatusMessage('Menunggu tanda tangan MetaMask untuk setBountyMerkleRoot(tokenAddress, merkleRoot)...');
+      const { ethers } = await import('ethers');
       const signer = await getBrowserSigner();
       const contract = await getLaunchpadContract(signer);
       const tx = await contract.setBountyMerkleRoot(

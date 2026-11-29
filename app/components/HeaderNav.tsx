@@ -80,6 +80,14 @@ export default function HeaderNav() {
     }
   };
 
+  const [navNotice, setNavNotice] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    if (!navNotice) return;
+    const tId = window.setTimeout(() => setNavNotice(null), 6000);
+    return () => window.clearTimeout(tId);
+  }, [navNotice]);
+
   const CHAIN_OPTIONS = KNOWN_NAVBAR_CHAINS;
 
   const normChainHex = (chainId || '').toLowerCase();
@@ -244,7 +252,7 @@ export default function HeaderNav() {
                 try {
                   const res = await switchNetwork(targetHex);
                   if (!res.success && res.error) {
-                    alert(`MetaMask Network Switch: ${res.error}`);
+                    setNavNotice(`MetaMask Network Switch: ${res.error}`);
                   }
                 } finally {
                   setIsSwitchingChain(false);
@@ -453,7 +461,7 @@ export default function HeaderNav() {
             onClick={async () => {
               const res = await connectMetaMask();
               if (!res.success && res.error) {
-                alert(`MetaMask Error: ${res.error}`);
+                setNavNotice(`MetaMask Error: ${res.error}`);
               }
             }}
             disabled={isConnecting}
@@ -471,6 +479,42 @@ export default function HeaderNav() {
         )}
       </div>
       </header>
+
+      {navNotice && (
+        <div
+          role="alert"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '12px',
+            padding: '8px 16px',
+            backgroundColor: 'var(--color-badge-danger-bg)',
+            borderBottom: '1px solid var(--color-badge-danger-border)',
+            color: 'var(--color-badge-danger-text)',
+            fontSize: '12px',
+            fontWeight: 700,
+          }}
+        >
+          <span>{navNotice}</span>
+          <button
+            type="button"
+            onClick={() => setNavNotice(null)}
+            aria-label="Dismiss notice"
+            style={{
+              background: 'transparent',
+              border: 'none',
+              color: 'inherit',
+              cursor: 'pointer',
+              fontWeight: 800,
+              fontSize: '12px',
+              padding: '2px 6px',
+            }}
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       {/* Phase CV: Mobile Bottom Navigation Bar (< 768px native fintech feel) */}
       <nav className="pons-mobile-bottom-nav" aria-label="Mobile Bottom Navigation">

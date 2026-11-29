@@ -2,7 +2,6 @@
 
 import React, { useState } from 'react';
 import { ShieldCheck, Users, X, CheckCircle2, AlertCircle, Coins, ArrowRight } from 'lucide-react';
-import { ethers } from 'ethers';
 import {
   getContractConfiguration,
   ensureBaseNetwork,
@@ -45,7 +44,7 @@ export const AngelDealRoomModal: React.FC<AngelDealRoomModalProps> = ({
       return;
     }
     const cleanToken = targetToken.trim();
-    if (!ethers.isAddress(cleanToken)) {
+    if (!/^0x[a-fA-F0-9]{40}$/.test(cleanToken)) {
       setActionFeedback('Error: Masukkan alamat kontrak EVM token yang valid (0x..., 42 karakter).');
       return;
     }
@@ -106,6 +105,7 @@ export const AngelDealRoomModal: React.FC<AngelDealRoomModalProps> = ({
 
       // 3. Real Web3 Execution via MetaMask Signer
       setActionFeedback('Menghitung estimasi biaya pembelian...');
+      const { ethers } = await import('ethers');
       const signer = await getBrowserSigner();
       const contract = await getLaunchpadContract(signer);
 

@@ -43,6 +43,7 @@
     "verify:live:all": "bun run verify:blackbox:dual && bun run verify:ui:smoke",
     "verify:contracts": "forge test -vv",
     "preflight:mainnet": "bun run scripts/preflight-base-mainnet.ts",
+    "wire:launchpad": "bun run scripts/wire-launchpad-env.ts",
     "cf:deploy:cron": "cd workers/cloudflare-autopilot-cron && npx wrangler deploy",
     "ops:setup:zero-vps": "pwsh -ExecutionPolicy Bypass -File scripts/setup-zero-vps-ops.ps1",
     "verify:all": "npx tsc -p tsconfig.vercel.json --noEmit && bun run verify:unit && bun run verify:whitebox && bun run verify:sim",
