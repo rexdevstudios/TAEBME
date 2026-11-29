@@ -143,6 +143,7 @@ const UNIT_TEST_FILES = [
   "tests/batch-ga-zero-ethers-first-load.test.ts",
   "tests/batch-gb-launchpad-zero-crypto-and-home-dedup.test.ts",
   "tests/batch-gc-cwv-fonts-seo-and-smoke.test.ts",
+  "tests/batch-gd-daily-ci-security-and-seo-smoke.test.ts",
   "tests/p1-06-binance-worker.test.ts",
   "tests/p1-09-trade-intent-killswitch.test.ts",
   "tests/token-identifier.test.ts"

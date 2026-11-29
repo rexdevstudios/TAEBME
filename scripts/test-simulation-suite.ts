@@ -1953,6 +1953,20 @@ async function runSimulationSuite() {
     'Phase GC eliminates render-blocking Google Fonts @import, adds robots.txt + sitemap.xml, and expands UI Smoke contract to all 9 core pages'
   );
 
+  // -------------------------------------------------------------------------
+  // SCENARIO 72: Phase GD Daily Live CI Pentest, SEO Smoke & Mainnet Preflight
+  // -------------------------------------------------------------------------
+  console.log('\n--- [SCENARIO 72: Phase GD Daily Live CI Pentest, SEO Smoke & Mainnet Preflight] ---');
+  const gdCi = fzFs.readFileSync(fzPath.join(process.cwd(), '.github/workflows/daily-dual-blackbox.yml'), 'utf-8');
+  const gdSmoke = fzFs.readFileSync(fzPath.join(process.cwd(), 'scripts/test-ui-smoke.ts'), 'utf-8');
+  assert(
+    gdCi.includes('bun run verify:adversarial') &&
+      gdCi.includes('bun run preflight:mainnet') &&
+      gdSmoke.includes('/robots.txt') &&
+      gdSmoke.includes('/sitemap.xml'),
+    'Phase GD wires daily live adversarial pentest + Base Mainnet preflight in CI and validates /robots.txt + /sitemap.xml in UI Smoke'
+  );
+
   console.log('\n================================================================');
   console.log(`  🎉 SIMULATION SUITE COMPLETED: ${passed} PASSED, ${failed} FAILED`);
   console.log('================================================================\n');

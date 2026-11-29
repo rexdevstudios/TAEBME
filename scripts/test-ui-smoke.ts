@@ -70,6 +70,37 @@ async function auditTargetOrigin(origin: string): Promise<{ passed: number; fail
     }
   }
 
+  // Technical SEO & Crawler Contract (/robots.txt & /sitemap.xml)
+  try {
+    const robotsRes = await fetch(`${cleanOrigin}/robots.txt`, { signal: AbortSignal.timeout(10000) });
+    const robotsTxt = await robotsRes.text();
+    if (robotsRes.ok && /sitemap:/i.test(robotsTxt) && robotsTxt.includes('/api/')) {
+      passed += 1;
+      console.log(`  ✓ /robots.txt HTTP ${robotsRes.status} · Sitemap & Disallow /api/ OK`);
+    } else {
+      failed += 1;
+      console.error(`  ✗ /robots.txt FAILED (HTTP ${robotsRes.status})`);
+    }
+  } catch (err: any) {
+    failed += 1;
+    console.error(`  ✗ /robots.txt NETWORK ERROR: ${err?.message || String(err)}`);
+  }
+
+  try {
+    const sitemapRes = await fetch(`${cleanOrigin}/sitemap.xml`, { signal: AbortSignal.timeout(10000) });
+    const sitemapTxt = await sitemapRes.text();
+    if (sitemapRes.ok && sitemapTxt.includes('<urlset') && sitemapTxt.includes('/launchpad')) {
+      passed += 1;
+      console.log(`  ✓ /sitemap.xml HTTP ${sitemapRes.status} · XML urlset OK`);
+    } else {
+      failed += 1;
+      console.error(`  ✗ /sitemap.xml FAILED (HTTP ${sitemapRes.status})`);
+    }
+  } catch (err: any) {
+    failed += 1;
+    console.error(`  ✗ /sitemap.xml NETWORK ERROR: ${err?.message || String(err)}`);
+  }
+
   return { passed, failed };
 }
 
