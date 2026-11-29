@@ -1864,6 +1864,31 @@ async function runSimulationSuite() {
     'Phase FY enforces production chain allowlist, real discounted wei floors, BTC spot Risk Gate valuation, extended transfer drain guard & transparency export parity'
   );
 
+  // -------------------------------------------------------------------------
+  // SCENARIO 68: Phase FZ Caching, Data Hygiene, Bundle Splitting & UX Hardening
+  // -------------------------------------------------------------------------
+  console.log('\n--- [SCENARIO 68: Phase FZ Caching, Data Hygiene, Bundle Splitting & UX Hardening] ---');
+  const { PostgresBountyDbAdapter: FzBountyAdapter } = await import('../packages/db/bounty-repo');
+  const fzEmptyDbAdapter = new FzBountyAdapter({
+    getDbPool: () => ({ query: async () => ({ rows: [] }) }) as any,
+    ensureUserEntity: async () => '00000000-0000-4000-8000-000000000001',
+    isUuid: (v) => Boolean(v && /^[0-9a-f-]{36}$/i.test(v)),
+  });
+  const fzEmptyList = await fzEmptyDbAdapter.listCampaigns('00000000-0000-4000-8000-000000000099');
+  const fzFs = await import('fs');
+  const fzPath = await import('path');
+  const fzPlansSrc = fzFs.readFileSync(fzPath.join(process.cwd(), 'app/api/billing/plans/route.ts'), 'utf-8');
+  const fzKolSrc = fzFs.readFileSync(fzPath.join(process.cwd(), 'app/kol/page.tsx'), 'utf-8');
+  const fzLaunchpadSrc = fzFs.readFileSync(fzPath.join(process.cwd(), 'app/launchpad/page.tsx'), 'utf-8');
+  assert(
+    fzEmptyList.length === 0 &&
+      fzPlansSrc.includes('BILLING_PLANS_CACHE_KEY') &&
+      fzPlansSrc.includes('upstashRedis.del(BILLING_PLANS_CACHE_KEY)') &&
+      !fzKolSrc.includes('alert(') &&
+      fzLaunchpadSrc.includes("import dynamic from 'next/dynamic'"),
+    'Phase FZ returns [] for empty DB bounty queries, caches+invalidates public APIs via Upstash Redis, removes KOL window.alert(), and splits heavy page bundles via next/dynamic'
+  );
+
   console.log('\n================================================================');
   console.log(`  🎉 SIMULATION SUITE COMPLETED: ${passed} PASSED, ${failed} FAILED`);
   console.log('================================================================\n');

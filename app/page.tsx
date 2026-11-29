@@ -2,14 +2,19 @@
 
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
+import dynamic from 'next/dynamic';
 import { useAuth } from './context/AuthContext';
 import { useLocale } from './context/LocaleContext';
 import { Activity, ShieldAlert, Zap, Rocket, Award, Server, Cpu, Lock, Network, Wallet, BrainCircuit } from 'lucide-react';
 import { executeKillSwitchToggle } from './lib/kill-switch-admin-client';
 import { formatApiErrorMessage, sendAndConfirmBaseEthPayment } from '@packages/launchpad/web3-provider';
 import { LandingHeroMotion } from './components/LandingHeroMotion';
-import { GenesisSbtCard } from './components/GenesisSbtCard';
 import { CollapsibleSection } from './components/CollapsibleSection';
+
+const GenesisSbtCard = dynamic(
+  () => import('./components/GenesisSbtCard').then((m) => m.GenesisSbtCard),
+  { ssr: false }
+);
 
 interface OverviewData {
   status: string;
@@ -97,16 +102,16 @@ export default function OverviewPage() {
 
   useEffect(() => {
     const controller = new AbortController();
-    if (isConnected) {
-      fetch('/api/launchpad/tokens', { signal: controller.signal })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((json) => {
-          if (json?.success && Array.isArray(json.data)) {
-            setActiveLaunches(json.data);
-          }
-        })
-        .catch(() => {});
+    fetch('/api/launchpad/tokens', { signal: controller.signal })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((json) => {
+        if (json?.success && Array.isArray(json.data)) {
+          setActiveLaunches(json.data);
+        }
+      })
+      .catch(() => {});
 
+    if (isConnected) {
       fetch('/api/gamefi/profile', { credentials: 'same-origin', signal: controller.signal })
         .then((r) => (r.ok ? r.json() : null))
         .then((json) => {

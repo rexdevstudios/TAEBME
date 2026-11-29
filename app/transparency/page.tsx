@@ -96,25 +96,38 @@ export default function TransparencyPage() {
   const { t } = useLocale();
   const [data, setData] = useState<TransparencyPayload | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [selectedMonth, setSelectedMonth] = useState<string>('ALL');
 
-  const loadTransparency = async () => {
+  const loadTransparency = async (bypassCache = false, signal?: AbortSignal) => {
     setLoading(true);
+    setLoadError(null);
     try {
-      const res = await fetch('/api/system/transparency', { cache: 'no-store' });
-      const json = await res.json();
+      const res = await fetch('/api/system/transparency', {
+        ...(bypassCache ? { cache: 'no-store' as const } : {}),
+        signal,
+      });
+      const json = await res.json().catch(() => null);
       if (res.ok && json?.success && json.data) {
         setData(json.data as TransparencyPayload);
+      } else {
+        setLoadError(`Unable to load live transparency telemetry (HTTP ${res.status}).`);
       }
-    } catch {
-      // Non-blocking
+    } catch (err: any) {
+      if (err?.name !== 'AbortError') {
+        setLoadError('Network error while loading live transparency telemetry.');
+      }
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
-    loadTransparency();
+    const controller = new AbortController();
+    loadTransparency(false, controller.signal);
+    return () => controller.abort();
   }, []);
 
   const activeMonthRow =
@@ -153,6 +166,22 @@ export default function TransparencyPage() {
 
   return (
     <div className="flex-col gap-lg">
+      {loadError && (
+        <div
+          role="alert"
+          style={{
+            padding: '10px 14px',
+            borderRadius: '8px',
+            backgroundColor: 'var(--color-badge-danger-bg)',
+            border: '1px solid var(--color-badge-danger-border)',
+            color: 'var(--color-badge-danger-text)',
+            fontSize: '12px',
+            fontWeight: 700,
+          }}
+        >
+          {loadError}
+        </div>
+      )}
       {/* Header Banner */}
       <div className="cex-hero-banner">
         <div>
@@ -214,7 +243,7 @@ export default function TransparencyPage() {
           )}
           <button
             type="button"
-            onClick={loadTransparency}
+            onClick={() => loadTransparency(true)}
             disabled={loading}
             className="btn-secondary"
             style={{ padding: '7px 12px', fontSize: '12px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}

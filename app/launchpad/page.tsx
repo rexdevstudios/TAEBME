@@ -2,21 +2,18 @@
 
 import React, { useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
+import dynamic from 'next/dynamic';
 import { BANKR_BASE_QUOTE_TOKENS } from '@packages/launchpad/bankr-client';
 import { useAuth } from '../context/AuthContext';
 import { useLocale } from '../context/LocaleContext';
 import { Rocket, ShieldAlert, FileText, CheckCircle2, AlertTriangle, TrendingUp, Scale, Wallet, Users, Tag, Sparkles, Coins, Zap, Search, Copy, Check, LayoutGrid, List } from 'lucide-react';
 import { NutritionLabelCard } from '../components/NutritionLabelCard';
 import { WalletRiskBadgeCard } from '../components/WalletRiskBadgeCard';
-import { AngelDealRoomModal } from '../components/AngelDealRoomModal';
-import { AdminMerkleSnapshotPanel } from '../components/AdminMerkleSnapshotPanel';
-import { CreatorStudioPanel } from '../components/CreatorStudioPanel';
 import { PageWorkflowBanner } from '../components/PageWorkflowBanner';
 import { NetworkMismatchBanner } from '../components/NetworkMismatchBanner';
 import { CollapsibleSection } from '../components/CollapsibleSection';
 import { resolveLaunchpadChainHex } from '@packages/trading/paper-wallet';
 import { TokenAvatar } from '../components/TokenAvatar';
-import { BankrKeyVaultPanel } from '../components/BankrKeyVaultPanel';
 import {
   PinWatchlistButton,
   TokenWatchlistBar,
@@ -27,7 +24,6 @@ import {
   sortLaunchesWithFeaturedFirst,
   type FeaturedBoostRecord,
 } from '@packages/billing/high-margin-revenue';
-import { ethers } from 'ethers';
 import {
   getContractConfiguration,
   ensureBaseNetwork,
@@ -38,6 +34,23 @@ import {
   getExplorerUrl,
   sendAndConfirmBaseEthPayment,
 } from '@packages/launchpad/web3-provider';
+
+const AngelDealRoomModal = dynamic(
+  () => import('../components/AngelDealRoomModal').then((m) => m.AngelDealRoomModal),
+  { ssr: false }
+);
+const AdminMerkleSnapshotPanel = dynamic(
+  () => import('../components/AdminMerkleSnapshotPanel').then((m) => m.AdminMerkleSnapshotPanel),
+  { ssr: false }
+);
+const CreatorStudioPanel = dynamic(
+  () => import('../components/CreatorStudioPanel').then((m) => m.CreatorStudioPanel),
+  { ssr: false }
+);
+const BankrKeyVaultPanel = dynamic(
+  () => import('../components/BankrKeyVaultPanel').then((m) => m.BankrKeyVaultPanel),
+  { ssr: false }
+);
 import { resolveEvmChainIdFromNetwork } from '@packages/intelligence/onchain-insider-guard';
 import { normalizeChainName } from '@packages/shared/token-identifier';
 import {
@@ -104,6 +117,7 @@ export default function LaunchpadPage() {
   const [isCreating, setIsCreating] = useState(false);
   const [activeTokens, setActiveTokens] = useState<any[]>([]);
   const [isLoadingTokens, setIsLoadingTokens] = useState(false);
+  const [tokensLoadError, setTokensLoadError] = useState<string | null>(null);
 
   // CEX Launchpad Tab Navigation State (Phase CJ)
   const [launchpadTab, setLaunchpadTab] = useState<'POOLS' | 'CREATE' | 'STUDIO' | 'ADMIN'>('POOLS');
@@ -169,16 +183,19 @@ export default function LaunchpadPage() {
   const [creatorVesting, setCreatorVesting] = useState<'NONE' | '15_PERCENT'>('NONE');
   const [showAdvancedOptions, setShowAdvancedOptions] = useState<boolean>(false);
 
-  const fetchActiveTokens = async () => {
+  const fetchActiveTokens = async (signal?: AbortSignal) => {
     setIsLoadingTokens(true);
+    setTokensLoadError(null);
     try {
       const [res, boostRes] = await Promise.all([
-        fetch('/api/launchpad/tokens'),
-        fetch('/api/launchpad/featured-boost').catch(() => null),
+        fetch('/api/launchpad/tokens', { signal }),
+        fetch('/api/launchpad/featured-boost', { signal }).catch(() => null),
       ]);
-      const json = await res.json();
-      if (json.success && Array.isArray(json.data)) {
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success && Array.isArray(json.data)) {
         setActiveTokens(json.data);
+      } else if (!signal?.aborted) {
+        setTokensLoadError(`Unable to load active launches (HTTP ${res.status}).`);
       }
       if (boostRes && boostRes.ok) {
         const bJson = await boostRes.json().catch(() => null);
@@ -187,10 +204,14 @@ export default function LaunchpadPage() {
           if (bJson?.data?.treasuryWallet) setBoostTreasuryWallet(bJson.data.treasuryWallet);
         }
       }
-    } catch {
-      // Graceful fallback
+    } catch (err: any) {
+      if (err?.name !== 'AbortError') {
+        setTokensLoadError('Network error while loading active token launches.');
+      }
     } finally {
-      setIsLoadingTokens(false);
+      if (!signal?.aborted) {
+        setIsLoadingTokens(false);
+      }
     }
   };
 
@@ -240,8 +261,9 @@ export default function LaunchpadPage() {
   };
 
   useEffect(() => {
-    fetchActiveTokens();
-    fetch('/api/billing/plans')
+    const controller = new AbortController();
+    fetchActiveTokens(controller.signal);
+    fetch('/api/billing/plans', { signal: controller.signal })
       .then((r) => r.json())
       .then((json) => {
         const cfg = json?.platformConfig;
@@ -262,6 +284,7 @@ export default function LaunchpadPage() {
         }
       })
       .catch(() => {});
+    return () => controller.abort();
   }, []);
 
   useEffect(() => {
@@ -432,6 +455,7 @@ export default function LaunchpadPage() {
         return;
       }
 
+      const { ethers } = await import('ethers');
       const trimmedTokenAddr = onChainTokenAddress.trim();
       if (!trimmedTokenAddr || !ethers.isAddress(trimmedTokenAddr)) {
         setOnChainFeedback(
@@ -1510,7 +1534,7 @@ export default function LaunchpadPage() {
             </span>
             <button
               type="button"
-              onClick={fetchActiveTokens}
+              onClick={() => fetchActiveTokens()}
               className="btn-secondary"
               style={{ padding: '6px 12px', fontSize: '11px' }}
               disabled={isLoadingTokens}
@@ -1521,6 +1545,24 @@ export default function LaunchpadPage() {
             </button>
           </div>
         </div>
+
+        {tokensLoadError && (
+          <div
+            role="alert"
+            style={{
+              marginBottom: '12px',
+              padding: '10px 14px',
+              borderRadius: '8px',
+              backgroundColor: 'var(--color-badge-danger-bg)',
+              border: '1px solid var(--color-badge-danger-border)',
+              color: 'var(--color-badge-danger-text)',
+              fontSize: '12px',
+              fontWeight: 700,
+            }}
+          >
+            {tokensLoadError}
+          </div>
+        )}
 
         {/* Discovery Filter & Sort Toolbar */}
         <div

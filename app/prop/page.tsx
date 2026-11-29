@@ -28,23 +28,27 @@ export default function PropCupPage() {
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
 
-  const loadPropState = async () => {
+  const loadPropState = async (signal?: AbortSignal) => {
     setLoading(true);
     try {
-      const res = await fetch('/api/prop/challenge', { credentials: 'same-origin' });
-      const json = await res.json();
+      const res = await fetch('/api/prop/challenge', { credentials: 'same-origin', signal });
+      const json = await res.json().catch(() => null);
       if (json?.success && json.data) {
         setState(json.data);
       }
     } catch {
       // graceful fallback
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
-    loadPropState();
+    const controller = new AbortController();
+    loadPropState(controller.signal);
+    return () => controller.abort();
   }, [isConnected]);
 
   const handleStart = async (paymentMode: 'CREDITS' | 'ETH') => {
@@ -104,9 +108,9 @@ export default function PropCupPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'EVALUATE' }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok || !json.success) {
-        setFeedback(`Notice: ${json.error || 'Evaluation failed'}`);
+        setFeedback(`Notice: ${formatApiErrorMessage(json.error, 'Evaluation failed')}`);
         return;
       }
       const c: PropChallengeRecord = json.data;
@@ -158,7 +162,7 @@ export default function PropCupPage() {
           </span>
           <button
             type="button"
-            onClick={loadPropState}
+            onClick={() => loadPropState()}
             disabled={loading}
             className="btn-secondary"
             style={{ padding: '7px 12px', fontSize: '12px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
@@ -309,7 +313,7 @@ export default function PropCupPage() {
               </button>
               <button
                 type="button"
-                disabled={busyAction !== null}
+                disabled={busyAction !== null || loading || !state?.treasuryWallet}
                 onClick={() => handleStart('ETH')}
                 className="btn-secondary"
                 style={{ padding: '9px 18px', fontSize: '12px' }}

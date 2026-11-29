@@ -82,23 +82,21 @@ export class PostgresBountyDbAdapter implements BountyDbAdapter {
         query += ` ORDER BY created_at DESC LIMIT 50`;
 
         const res = await pool.query(query, params);
-        if (res.rows.length > 0) {
-          return res.rows.map((r) => ({
-            id: r.id,
-            launchId: r.launch_id,
-            creatorId: r.creator_id,
-            title: r.title,
-            description: r.description,
-            campaignType: (r.campaign_type || 'BOUNTY') as CampaignType,
-            minTrustTier: (r.min_trust_tier || 'NEW') as TrustTier,
-            requiredHashtag: r.required_hashtag,
-            minFollowers: r.min_followers,
-            rewardPerKol: BigInt(r.reward_per_kol || '0'),
-            maxParticipants: r.max_participants,
-            currentParticipants: r.current_participants,
-            isActive: r.is_active,
-          }));
-        }
+        return res.rows.map((r) => ({
+          id: r.id,
+          launchId: r.launch_id,
+          creatorId: r.creator_id,
+          title: r.title,
+          description: r.description,
+          campaignType: (r.campaign_type || 'BOUNTY') as CampaignType,
+          minTrustTier: (r.min_trust_tier || 'NEW') as TrustTier,
+          requiredHashtag: r.required_hashtag,
+          minFollowers: r.min_followers,
+          rewardPerKol: BigInt(r.reward_per_kol || '0'),
+          maxParticipants: r.max_participants,
+          currentParticipants: r.current_participants,
+          isActive: r.is_active,
+        }));
       } catch (err: any) {
         if (process.env.NODE_ENV === 'production') throw err;
         console.warn('[PostgresBountyDbAdapter] listCampaigns failed, fallback to memory:', err.message);

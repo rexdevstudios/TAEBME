@@ -44,6 +44,7 @@ export default function LeaderboardPage() {
   const { tr } = useLocale();
   const [activeTab, setActiveTab] = useState<'genesis' | 'prop' | 'signals'>('genesis');
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
   const [genesisMinted, setGenesisMinted] = useState(0);
@@ -56,14 +57,28 @@ export default function LeaderboardPage() {
 
   const [signalPresets, setSignalPresets] = useState<SignalPresetRow[]>([]);
 
-  const loadAll = async () => {
+  const selectTab = (tab: 'genesis' | 'prop' | 'signals') => {
+    setActiveTab(tab);
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      url.searchParams.set('tab', tab);
+      window.history.replaceState({}, '', url.toString());
+    }
+  };
+
+  const loadAll = async (signal?: AbortSignal) => {
     setLoading(true);
+    setLoadError(null);
     try {
       const [genRes, propRes, sigRes] = await Promise.all([
-        fetch('/api/gamefi/genesis-sbt').then((r) => r.json()).catch(() => null),
-        fetch('/api/prop/challenge').then((r) => r.json()).catch(() => null),
-        fetch('/api/agent/marketplace').then((r) => r.json()).catch(() => null),
+        fetch('/api/gamefi/genesis-sbt', { signal }).then((r) => r.json()).catch(() => null),
+        fetch('/api/prop/challenge', { signal }).then((r) => r.json()).catch(() => null),
+        fetch('/api/agent/marketplace', { signal }).then((r) => r.json()).catch(() => null),
       ]);
+
+      if (!genRes?.success && !propRes?.success && !sigRes?.success && !signal?.aborted) {
+        setLoadError('Unable to load live leaderboard rankings. Please retry.');
+      }
 
       if (genRes?.success && genRes.data) {
         setGenesisMinted(Number(genRes.data.totalMinted || 0));
@@ -85,12 +100,22 @@ export default function LeaderboardPage() {
         setSignalPresets(sorted);
       }
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
-    loadAll();
+    if (typeof window !== 'undefined') {
+      const qTab = (new URLSearchParams(window.location.search).get('tab') || '').trim().toLowerCase();
+      if (qTab === 'genesis' || qTab === 'prop' || qTab === 'signals') {
+        setActiveTab(qTab);
+      }
+    }
+    const controller = new AbortController();
+    loadAll(controller.signal);
+    return () => controller.abort();
   }, []);
 
   const handleCopyUrl = () => {
@@ -129,7 +154,7 @@ export default function LeaderboardPage() {
           </button>
           <button
             type="button"
-            onClick={loadAll}
+            onClick={() => loadAll()}
             disabled={loading}
             className="btn-primary"
             style={{ fontSize: '12px', padding: '7px 12px', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
@@ -139,6 +164,23 @@ export default function LeaderboardPage() {
           </button>
         </div>
       </div>
+
+      {loadError && (
+        <div
+          role="alert"
+          style={{
+            padding: '10px 14px',
+            borderRadius: '8px',
+            backgroundColor: 'var(--color-badge-danger-bg)',
+            border: '1px solid var(--color-badge-danger-border)',
+            color: 'var(--color-badge-danger-text)',
+            fontSize: '12px',
+            fontWeight: 700,
+          }}
+        >
+          {loadError}
+        </div>
+      )}
 
       {/* KPI Strip */}
       <div className="grid-3" style={{ gap: '14px' }}>
@@ -188,7 +230,7 @@ export default function LeaderboardPage() {
           type="button"
           role="tab"
           aria-selected={activeTab === 'genesis'}
-          onClick={() => setActiveTab('genesis')}
+          onClick={() => selectTab('genesis')}
           className={activeTab === 'genesis' ? 'btn-primary' : 'btn-secondary'}
           style={{ fontSize: '12px', padding: '8px 14px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
         >
@@ -198,7 +240,7 @@ export default function LeaderboardPage() {
           type="button"
           role="tab"
           aria-selected={activeTab === 'prop'}
-          onClick={() => setActiveTab('prop')}
+          onClick={() => selectTab('prop')}
           className={activeTab === 'prop' ? 'btn-primary' : 'btn-secondary'}
           style={{ fontSize: '12px', padding: '8px 14px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
         >
@@ -208,7 +250,7 @@ export default function LeaderboardPage() {
           type="button"
           role="tab"
           aria-selected={activeTab === 'signals'}
-          onClick={() => setActiveTab('signals')}
+          onClick={() => selectTab('signals')}
           className={activeTab === 'signals' ? 'btn-primary' : 'btn-secondary'}
           style={{ fontSize: '12px', padding: '8px 14px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
         >

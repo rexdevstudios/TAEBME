@@ -12,6 +12,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { authenticateSession, requireActiveSession } from '@packages/auth/session';
 import { defaultBillingDbAdapter } from '@packages/shared/db-pool';
+import { upstashRedis } from '@packages/shared/redis-client';
 import { getAppEnvironment } from '@packages/shared/env-config';
 import { ethStringToWei, verifyEvmNativePayment } from '@packages/launchpad/evm-verifier';
 import { isValidEvmTxHash } from '@packages/billing/high-margin-revenue';
@@ -26,26 +27,60 @@ import { notifyPublicTelegramChannelBestEffort } from '@packages/notifications/w
 
 export const dynamic = 'force-dynamic';
 
+const GENESIS_PUBLIC_CACHE_KEY = 'gamefi:genesis-sbt:public:v1';
+const GENESIS_PUBLIC_CACHE_TTL_SEC = 20;
+
 export async function GET(req: NextRequest) {
   try {
     const session = await authenticateSession(req).catch(() => null);
+    if (!session && upstashRedis.isConfigured()) {
+      try {
+        const cached = await upstashRedis.get<string>(GENESIS_PUBLIC_CACHE_KEY);
+        if (cached) {
+          const parsed = typeof cached === 'string' ? JSON.parse(cached) : cached;
+          if (parsed && typeof parsed === 'object') {
+            return NextResponse.json(
+              {
+                success: true,
+                cached: true,
+                data: parsed,
+                timestamp: new Date().toISOString(),
+              },
+              {
+                status: 200,
+                headers: { 'Cache-Control': 'public, s-maxage=15, stale-while-revalidate=45' },
+              }
+            );
+          }
+        }
+      } catch {
+        // Non-blocking cache fallback
+      }
+    }
+
     const [state, platformCfg] = await Promise.all([
       defaultBillingDbAdapter.getGenesisSbtState(session?.walletAddress),
       defaultBillingDbAdapter.getPlatformFeeAndRiskConfig(),
     ]);
 
+    const payload = {
+      ...state,
+      supplyCap: GENESIS_SBT_SUPPLY_CAP,
+      mintPriceEth: '0',
+      protocolFeeEth: GENESIS_SBT_PROTOCOL_FEE_ETH,
+      welcomeCredits: GENESIS_SBT_WELCOME_CREDITS,
+      referralBonusCredits: GENESIS_SBT_REFERRAL_BONUS_CREDITS,
+      treasuryWallet: platformCfg.treasuryWallet,
+    };
+
+    if (!session && upstashRedis.isConfigured()) {
+      await upstashRedis.set(GENESIS_PUBLIC_CACHE_KEY, payload, GENESIS_PUBLIC_CACHE_TTL_SEC).catch(() => {});
+    }
+
     return NextResponse.json(
       {
         success: true,
-        data: {
-          ...state,
-          supplyCap: GENESIS_SBT_SUPPLY_CAP,
-          mintPriceEth: '0',
-          protocolFeeEth: GENESIS_SBT_PROTOCOL_FEE_ETH,
-          welcomeCredits: GENESIS_SBT_WELCOME_CREDITS,
-          referralBonusCredits: GENESIS_SBT_REFERRAL_BONUS_CREDITS,
-          treasuryWallet: platformCfg.treasuryWallet,
-        },
+        data: payload,
         timestamp: new Date().toISOString(),
       },
       {
@@ -147,6 +182,10 @@ export async function POST(req: NextRequest) {
         { success: false, error: result.error || result.code || 'MINT_FAILED', timestamp: new Date().toISOString() },
         { status }
       );
+    }
+
+    if (upstashRedis.isConfigured()) {
+      await upstashRedis.del(GENESIS_PUBLIC_CACHE_KEY).catch(() => {});
     }
 
     const maskedWallet = `${session.walletAddress.slice(0, 6)}...${session.walletAddress.slice(-4)}`;

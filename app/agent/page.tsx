@@ -1,25 +1,52 @@
 ﻿'use client';
 
 import React, { useState, useEffect } from 'react';
+import dynamic from 'next/dynamic';
 import { useAuth } from '../context/AuthContext';
 import { useLocale } from '../context/LocaleContext';
 import { Bot, ShieldAlert, Settings2, FileCode2, Target, BrainCircuit, Activity, BarChart3, Wallet } from 'lucide-react';
-import { FiveAgentDeskPanel } from '../components/FiveAgentDeskPanel';
 import { PageWorkflowBanner } from '../components/PageWorkflowBanner';
-import { UserRiskPolicyPanel } from '../components/UserRiskPolicyPanel';
-import { CustomAgentBuilderPanel } from '../components/CustomAgentBuilderPanel';
-import { ByokLlmVaultPanel, type SelectedLlmProvider } from '../components/ByokLlmVaultPanel';
+import type { SelectedLlmProvider } from '../components/ByokLlmVaultPanel';
 import { AutonomousAgentTerminalCard } from '../components/AutonomousAgentTerminalCard';
-import { SessionAllowancePanel } from '../components/SessionAllowancePanel';
-import { MultiRailAgentExecutionPanel } from '../components/MultiRailAgentExecutionPanel';
 import { AutoPilotControlPanel } from '../components/AutoPilotControlPanel';
-import { SignalMarketplacePanel } from '../components/SignalMarketplacePanel';
-import { AiCopilotChatPanel } from '../components/AiCopilotChatPanel';
 import { OwnedWalletsAllowlistPanel } from '../components/OwnedWalletsAllowlistPanel';
 import type { CustomAgentProfile } from '@packages/agent/skill-registry';
 import type { AutoPilotPresetDraft } from '@packages/agent/signal-marketplace';
 import { formatApiErrorMessage } from '@packages/launchpad/web3-provider';
 import { TOP_LIQUID_CEX_PAIRS } from '@packages/shared/market-pairs';
+
+const FiveAgentDeskPanel = dynamic(
+  () => import('../components/FiveAgentDeskPanel').then((m) => m.FiveAgentDeskPanel),
+  { ssr: false }
+);
+const UserRiskPolicyPanel = dynamic(
+  () => import('../components/UserRiskPolicyPanel').then((m) => m.UserRiskPolicyPanel),
+  { ssr: false }
+);
+const CustomAgentBuilderPanel = dynamic(
+  () => import('../components/CustomAgentBuilderPanel').then((m) => m.CustomAgentBuilderPanel),
+  { ssr: false }
+);
+const ByokLlmVaultPanel = dynamic(
+  () => import('../components/ByokLlmVaultPanel').then((m) => m.ByokLlmVaultPanel),
+  { ssr: false }
+);
+const SessionAllowancePanel = dynamic(
+  () => import('../components/SessionAllowancePanel').then((m) => m.SessionAllowancePanel),
+  { ssr: false }
+);
+const MultiRailAgentExecutionPanel = dynamic(
+  () => import('../components/MultiRailAgentExecutionPanel').then((m) => m.MultiRailAgentExecutionPanel),
+  { ssr: false }
+);
+const SignalMarketplacePanel = dynamic(
+  () => import('../components/SignalMarketplacePanel').then((m) => m.SignalMarketplacePanel),
+  { ssr: false }
+);
+const AiCopilotChatPanel = dynamic(
+  () => import('../components/AiCopilotChatPanel').then((m) => m.AiCopilotChatPanel),
+  { ssr: false }
+);
 
 export default function AgentPage() {
   const { isConnected, userRole, hasCapability, entitlements, connectMetaMask, isConnecting, refreshSession } = useAuth();
@@ -46,6 +73,9 @@ export default function AgentPage() {
   const [weightsSaving, setWeightsSaving] = useState(false);
   const [weightsFeedback, setWeightsFeedback] = useState<string | null>(null);
 
+  const isAdminWeightRole =
+    userRole === 'SYSTEM_ADMIN' || userRole === 'SUPER_ADMIN' || userRole === 'RISK_ADMIN';
+
   useEffect(() => {
     if (typeof window !== 'undefined') {
       const qs = new URLSearchParams(window.location.search);
@@ -62,6 +92,10 @@ export default function AgentPage() {
         setHighlightedPresetId(qPresetId);
       }
     }
+  }, []);
+
+  useEffect(() => {
+    if (!isAdminWeightRole) return;
     const controller = new AbortController();
     fetch('/api/billing/plans', { signal: controller.signal })
       .then((r) => r.json())
@@ -76,7 +110,7 @@ export default function AgentPage() {
       })
       .catch(() => {});
     return () => controller.abort();
-  }, []);
+  }, [isAdminWeightRole]);
 
   const handleSaveWeights = async () => {
     setWeightsSaving(true);

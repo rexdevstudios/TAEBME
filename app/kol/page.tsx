@@ -66,6 +66,7 @@ export default function KolHubPage() {
   const [twitterHandle, setTwitterHandle] = useState('');
   const [followersCount, setFollowersCount] = useState(2500);
   const [isRegistering, setIsRegistering] = useState(false);
+  const [profileFeedback, setProfileFeedback] = useState<string | null>(null);
   const [kolProfile, setKolProfile] = useState<any>(null);
 
   // Web3 Social Graph State (Farcaster & Lens)
@@ -147,16 +148,18 @@ export default function KolHubPage() {
       }
     }
 
-    fetchCampaigns(urlLaunchId || undefined, urlCampaignId || undefined);
+    const controller = new AbortController();
+    fetchCampaigns(urlLaunchId || undefined, urlCampaignId || undefined, controller.signal);
     if (walletAddress) {
-      fetchProfile(walletAddress);
-      fetchReferralStats();
+      fetchProfile(walletAddress, controller.signal);
+      fetchReferralStats(controller.signal);
     }
+    return () => controller.abort();
   }, [walletAddress]);
 
-  const fetchReferralStats = async () => {
+  const fetchReferralStats = async (signal?: AbortSignal) => {
     try {
-      const res = await fetch('/api/launchpad/bounty/referrals');
+      const res = await fetch('/api/launchpad/bounty/referrals', { signal });
       if (!res.ok) return;
       const json = await res.json();
       if (json.success && json.data) {
@@ -180,9 +183,9 @@ export default function KolHubPage() {
     }
   };
 
-  const fetchProfile = async (address: string) => {
+  const fetchProfile = async (address: string, signal?: AbortSignal) => {
     try {
-      const res = await fetch(`/api/kol/profile?walletAddress=${address}`);
+      const res = await fetch(`/api/kol/profile?walletAddress=${address}`, { signal });
       const json = await res.json();
       if (json.success && json.data) {
         setKolProfile(json.data);
@@ -195,12 +198,12 @@ export default function KolHubPage() {
     }
   };
 
-  const fetchCampaigns = async (targetLaunchId?: string, preferredCampaignId?: string) => {
+  const fetchCampaigns = async (targetLaunchId?: string, preferredCampaignId?: string, signal?: AbortSignal) => {
     try {
       const url = targetLaunchId
         ? `/api/launchpad/bounty?launchId=${encodeURIComponent(targetLaunchId)}`
         : '/api/launchpad/bounty';
-      const res = await fetch(url);
+      const res = await fetch(url, { signal });
       const json = await res.json().catch(() => null);
       if (json?.success && Array.isArray(json.data)) {
         setCampaigns(json.data);
@@ -218,11 +221,12 @@ export default function KolHubPage() {
   const handleRegisterProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!walletAddress) {
-      alert('Silakan hubungkan dompet Web3 terlebih dahulu');
+      setProfileFeedback('Auth: Silakan hubungkan dompet Web3 terlebih dahulu.');
       return;
     }
 
     setIsRegistering(true);
+    setProfileFeedback(null);
     try {
       const res = await fetch('/api/kol/profile', {
         method: 'POST',
@@ -238,12 +242,12 @@ export default function KolHubPage() {
         if (typeof json.data?.followersCount === 'number') {
           setFollowersCount(json.data.followersCount);
         }
-        alert('OK: Profil KOL & On-Chain Trust Passport (GoPlus + RPC) berhasil diperbarui!');
+        setProfileFeedback('OK: Profil KOL & On-Chain Trust Passport (GoPlus + RPC) berhasil diperbarui!');
       } else {
-        alert(`Error: Gagal: ${formatApiErrorMessage(json?.error, `HTTP ${res.status}`)}`);
+        setProfileFeedback(`Error: Gagal: ${formatApiErrorMessage(json?.error, `HTTP ${res.status}`)}`);
       }
     } catch (err) {
-      alert(`Notice: Error: ${formatApiErrorMessage(err, 'Network error')}`);
+      setProfileFeedback(`Notice: Error: ${formatApiErrorMessage(err, 'Network error')}`);
     } finally {
       setIsRegistering(false);
     }
@@ -252,7 +256,7 @@ export default function KolHubPage() {
   const handleVerifyWeb3Social = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!walletAddress) {
-      alert('Silakan hubungkan dompet Web3 terlebih dahulu');
+      setWeb3Feedback('Auth: Silakan hubungkan dompet Web3 terlebih dahulu.');
       return;
     }
     setIsVerifyingWeb3(true);
@@ -556,6 +560,31 @@ export default function KolHubPage() {
 
   return (
     <div className="container" style={{ paddingBottom: '60px' }}>
+      {profileFeedback && (
+        <div
+          role="status"
+          style={{
+            marginBottom: '12px',
+            padding: '10px 14px',
+            borderRadius: '8px',
+            backgroundColor: profileFeedback.startsWith('OK:')
+              ? 'var(--color-badge-success-bg)'
+              : 'var(--color-badge-danger-bg)',
+            border: `1px solid ${
+              profileFeedback.startsWith('OK:')
+                ? 'var(--color-badge-success-border)'
+                : 'var(--color-badge-danger-border)'
+            }`,
+            color: profileFeedback.startsWith('OK:')
+              ? 'var(--color-badge-success-text)'
+              : 'var(--color-badge-danger-text)',
+            fontSize: '12px',
+            fontWeight: 700,
+          }}
+        >
+          {profileFeedback}
+        </div>
+      )}
       {/* CEX Earn & KOL Hub Hero Banner */}
       <div className="cex-hero-banner cex-hero-purple" style={{ marginBottom: '14px' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '16px', width: '100%' }}>

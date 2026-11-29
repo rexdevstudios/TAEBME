@@ -8,6 +8,7 @@ import { fetchDexTokenSnapshot, DexTokenSnapshot } from '@packages/intelligence/
 import { ApiResponse } from '@packages/shared/contracts/api-contracts';
 import { isValidChartInterval, isValidMarketSymbol } from '@packages/shared/market-pairs';
 import { getDbPool } from '@packages/shared/db-pool';
+import { upstashRedis } from '@packages/shared/redis-client';
 import {
   buildCandleChartMarkers,
   computeAntiManipulationKolConsensus,
@@ -110,6 +111,32 @@ export async function GET(req: NextRequest) {
     const ticker = (searchParams.get('ticker') || symbol).toUpperCase();
     const raised = Number(searchParams.get('raised') || 0);
     const target = Math.max(1, Number(searchParams.get('target') || 69000));
+
+    const chartCacheKey = `market:chart:v1:${symbol}:${interval}:${tokenAddress ? tokenAddress.toLowerCase() : 'cex'}:${chain}`;
+    if (!tokenAddress && upstashRedis.isConfigured()) {
+      try {
+        const cached = await upstashRedis.get<string>(chartCacheKey);
+        if (cached) {
+          const parsed = typeof cached === 'string' ? JSON.parse(cached) : cached;
+          if (parsed && Array.isArray(parsed.candles)) {
+            return NextResponse.json(
+              {
+                success: true,
+                cached: true,
+                data: parsed,
+                timestamp: new Date().toISOString(),
+              },
+              {
+                status: 200,
+                headers: { 'Cache-Control': 'public, s-maxage=10, stale-while-revalidate=20' },
+              }
+            );
+          }
+        }
+      } catch {
+        // Non-blocking cache fallback
+      }
+    }
 
     let candles: PriceCandle[] = [];
     let macroSignal: any = null;
@@ -252,6 +279,10 @@ export async function GET(req: NextRequest) {
       chartMarkers,
       kolConsensus,
     };
+
+    if (!tokenAddress && upstashRedis.isConfigured()) {
+      await upstashRedis.set(chartCacheKey, data, 10).catch(() => {});
+    }
 
     const response: ApiResponse<typeof data> = {
       success: true,

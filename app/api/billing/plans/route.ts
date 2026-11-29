@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { ApiResponse } from '@packages/shared/contracts/api-contracts';
 import { requireCapability } from '@packages/auth/session';
 import { defaultBillingDbAdapter } from '@packages/shared/db-pool';
+import { upstashRedis } from '@packages/shared/redis-client';
 import { SubscriptionsEngine, type PlanId } from '@packages/billing/subscriptions-engine';
 
 const CANONICAL_PLANS = [
@@ -80,8 +81,36 @@ const CANONICAL_PLANS = [
 export const dynamic = 'force-dynamic';
 
 const VALID_PLAN_IDS = new Set<PlanId>(['FREE', 'CREATOR', 'TRADER', 'AGENT']);
+const BILLING_PLANS_CACHE_KEY = 'billing:plans:v1';
+const BILLING_PLANS_CACHE_TTL_SEC = 60;
 
 export async function GET() {
+  if (upstashRedis.isConfigured()) {
+    try {
+      const cached = await upstashRedis.get<string>(BILLING_PLANS_CACHE_KEY);
+      if (cached) {
+        const parsed = typeof cached === 'string' ? JSON.parse(cached) : cached;
+        if (parsed && Array.isArray(parsed.data)) {
+          return NextResponse.json(
+            {
+              success: true,
+              cached: true,
+              data: parsed.data,
+              platformConfig: parsed.platformConfig,
+              timestamp: new Date().toISOString(),
+            },
+            {
+              status: 200,
+              headers: { 'Cache-Control': 'public, s-maxage=30, stale-while-revalidate=60' },
+            }
+          );
+        }
+      }
+    } catch {
+      // Non-blocking cache miss fallback
+    }
+  }
+
   const [discounts, platformConfig] = await Promise.all([
     defaultBillingDbAdapter.getPlanDiscounts().catch(
       (): Record<PlanId, { discountPct: number; promoLabel?: string }> => ({
@@ -134,12 +163,22 @@ export async function GET() {
     data: enrichedPlans,
     timestamp: new Date().toISOString(),
   };
+
+  if (upstashRedis.isConfigured()) {
+    await upstashRedis
+      .set(BILLING_PLANS_CACHE_KEY, { data: enrichedPlans, platformConfig }, BILLING_PLANS_CACHE_TTL_SEC)
+      .catch(() => {});
+  }
+
   return NextResponse.json(
     {
       ...response,
       platformConfig,
     },
-    { status: 200 }
+    {
+      status: 200,
+      headers: { 'Cache-Control': 'public, s-maxage=30, stale-while-revalidate=60' },
+    }
   );
 }
 
@@ -176,6 +215,10 @@ export async function POST(req: NextRequest) {
             body.aiFeatureWeights && typeof body.aiFeatureWeights === 'object' ? body.aiFeatureWeights : undefined,
           actorId: auth.walletAddress || auth.user.userId,
         });
+
+        if (upstashRedis.isConfigured()) {
+          await upstashRedis.del(BILLING_PLANS_CACHE_KEY).catch(() => {});
+        }
 
         return NextResponse.json({
           success: true,
@@ -219,6 +262,10 @@ export async function POST(req: NextRequest) {
       promoLabel,
       actorId: auth.walletAddress || auth.user.userId,
     });
+
+    if (upstashRedis.isConfigured()) {
+      await upstashRedis.del(BILLING_PLANS_CACHE_KEY).catch(() => {});
+    }
 
     return NextResponse.json({
       success: true,

@@ -109,6 +109,8 @@ export async function GET() {
     let totalCreditsBurned = 0;
     let totalCreditsGranted = 0;
     let activePaidSubscriptions = 0;
+    let databaseTables = 48;
+    let databaseIndexes = 123;
     let monthlyBuckets: MonthlyTransparencyInputRow[] = [];
     let recentProofs: Array<{
       name: string;
@@ -139,6 +141,7 @@ export async function GET() {
         monthlyLaunchesRes,
         monthlyLedgerRes,
         recentLaunchesRes,
+        schemaMetaRes,
       ] = await Promise.all([
         pool
           .query(
@@ -224,7 +227,22 @@ export async function GET() {
              LIMIT 6`
           )
           .catch(() => ({ rows: [] })),
+        pool
+          .query(
+            `SELECT
+               (SELECT COUNT(*)::int FROM pg_tables WHERE schemaname = 'public') AS tables_count,
+               (SELECT COUNT(*)::int FROM pg_indexes WHERE schemaname = 'public') AS indexes_count`
+          )
+          .catch(() => ({ rows: [] })),
       ]);
+
+      const metaRow = schemaMetaRes.rows[0];
+      if (metaRow) {
+        const tc = Number(metaRow.tables_count);
+        const ic = Number(metaRow.indexes_count);
+        if (Number.isFinite(tc) && tc > 0) databaseTables = tc;
+        if (Number.isFinite(ic) && ic > 0) databaseIndexes = ic;
+      }
 
       const lRow = launchesRes.rows[0];
       if (lRow) {
@@ -355,8 +373,8 @@ export async function GET() {
         activePaidSubscriptions,
       },
       infrastructure: {
-        databaseTables: 48,
-        databaseIndexes: 120,
+        databaseTables,
+        databaseIndexes,
         schemaDrift: 0,
         nonCustodial: true,
         antiInsiderGuard: 'Automated Contract & Insider Risk Guard',

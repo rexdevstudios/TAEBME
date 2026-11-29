@@ -2,24 +2,52 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
+import dynamic from 'next/dynamic';
 import { useAuth } from '../context/AuthContext';
 import { useLocale } from '../context/LocaleContext';
 import { CreditCard, CheckCircle2, ShieldAlert, Zap, TrendingUp, Wallet, Banknote, Scale, History, RefreshCw } from 'lucide-react';
-import { ethers } from 'ethers';
 import { ensureBaseNetwork, formatApiErrorMessage, getBrowserSigner, normalizeWeb3Error, resolveBrowserEthereumProvider } from '@packages/launchpad/web3-provider';
 import { PageWorkflowBanner } from '../components/PageWorkflowBanner';
 import { NetworkMismatchBanner } from '../components/NetworkMismatchBanner';
 import { resolveDefaultBaseChainHex } from '@packages/trading/paper-wallet';
-import { BillingAddonStorePanel } from '../components/BillingAddonStorePanel';
-import { ProviderRegistryStatusPanel } from '../components/ProviderRegistryStatusPanel';
-import { UserWebhookVaultPanel } from '../components/UserWebhookVaultPanel';
-import { UserSecurityActivityPanel } from '../components/UserSecurityActivityPanel';
-import { AdminOpsHealthPanel } from '../components/AdminOpsHealthPanel';
-import { AdminWhiteLabelPartnersPanel } from '../components/AdminWhiteLabelPartnersPanel';
-import { AdminGenesisSnapshotPanel } from '../components/AdminGenesisSnapshotPanel';
-import { AdminKolVerificationPanel } from '../components/AdminKolVerificationPanel';
-import { OwnedWalletsAllowlistPanel } from '../components/OwnedWalletsAllowlistPanel';
 import { CollapsibleSection } from '../components/CollapsibleSection';
+
+const BillingAddonStorePanel = dynamic(
+  () => import('../components/BillingAddonStorePanel').then((m) => m.BillingAddonStorePanel),
+  { ssr: false }
+);
+const ProviderRegistryStatusPanel = dynamic(
+  () => import('../components/ProviderRegistryStatusPanel').then((m) => m.ProviderRegistryStatusPanel),
+  { ssr: false }
+);
+const UserWebhookVaultPanel = dynamic(
+  () => import('../components/UserWebhookVaultPanel').then((m) => m.UserWebhookVaultPanel),
+  { ssr: false }
+);
+const UserSecurityActivityPanel = dynamic(
+  () => import('../components/UserSecurityActivityPanel').then((m) => m.UserSecurityActivityPanel),
+  { ssr: false }
+);
+const AdminOpsHealthPanel = dynamic(
+  () => import('../components/AdminOpsHealthPanel').then((m) => m.AdminOpsHealthPanel),
+  { ssr: false }
+);
+const AdminWhiteLabelPartnersPanel = dynamic(
+  () => import('../components/AdminWhiteLabelPartnersPanel').then((m) => m.AdminWhiteLabelPartnersPanel),
+  { ssr: false }
+);
+const AdminGenesisSnapshotPanel = dynamic(
+  () => import('../components/AdminGenesisSnapshotPanel').then((m) => m.AdminGenesisSnapshotPanel),
+  { ssr: false }
+);
+const AdminKolVerificationPanel = dynamic(
+  () => import('../components/AdminKolVerificationPanel').then((m) => m.AdminKolVerificationPanel),
+  { ssr: false }
+);
+const OwnedWalletsAllowlistPanel = dynamic(
+  () => import('../components/OwnedWalletsAllowlistPanel').then((m) => m.OwnedWalletsAllowlistPanel),
+  { ssr: false }
+);
 
 interface LedgerEntry {
   id: string;
@@ -273,6 +301,7 @@ export default function BillingPage() {
   };
 
   const handleVerifyContractBytecode = async () => {
+    const { ethers } = await import('ethers');
     const addr = launchpadContractAddress.trim();
     if (!addr || !ethers.isAddress(addr)) {
       setConfigFeedback('Notice: Masukkan alamat EVM 0x... yang valid terlebih dahulu sebelum verifikasi bytecode.');
@@ -364,6 +393,7 @@ export default function BillingPage() {
         setPaymentFeedback(`Notice: ${netCheck.error || 'Harap beralih ke jaringan Base di MetaMask.'}`);
         return;
       }
+      const { ethers } = await import('ethers');
       const signer = await getBrowserSigner();
       const networkLabel = netCheck.hexChainId === '0x14a34' ? 'Base Sepolia (Testnet)' : 'Base Mainnet';
       const treasuryTo = ethers.getAddress(
@@ -408,9 +438,9 @@ export default function BillingPage() {
           chain: settledChain,
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok || !json.success) {
-        setPaymentFeedback(`Notice: Pembayaran terkirim (${tx.hash}), namun aktivasi gagal: ${json.error || 'Unknown error'}`);
+        setPaymentFeedback(`Notice: Pembayaran terkirim (${tx.hash}), namun aktivasi gagal: ${formatApiErrorMessage(json.error, `HTTP ${res.status}`)}`);
         return;
       }
       setActivePlanId(targetPlanId);
@@ -447,9 +477,9 @@ export default function BillingPage() {
           chain: 'base-mainnet',
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok || !json.success) {
-        setPaymentFeedback(`Notice: Upgrade gagal (${res.status}): ${json.error || 'Unknown error'}`);
+        setPaymentFeedback(`Notice: Upgrade gagal (${res.status}): ${formatApiErrorMessage(json.error, 'Unknown error')}`);
         return;
       }
 
@@ -1408,7 +1438,7 @@ export default function BillingPage() {
             </div>
             <div className="bg-panel" style={{ border: '1px solid var(--color-border)', padding: '16px', borderRadius: '6px' }}>
               <div style={{ color: 'var(--color-accent)', fontWeight: 800, fontSize: '12px', display: 'flex', alignItems: 'center', gap: '4px' }}><CheckCircle2 size={14} /> dRPC Verifier Status</div>
-              <div style={{ fontSize: '18px', fontWeight: 900, color: 'var(--color-accent)', margin: '8px 0', fontFamily: 'var(--font-mono)' }}>100% HEALTHY</div>
+              <div style={{ fontSize: '18px', fontWeight: 900, color: 'var(--color-accent)', margin: '8px 0', fontFamily: 'var(--font-mono)' }}>MULTI-RPC ACTIVE</div>
               <div className="text-muted" style={{ fontSize: '11px' }}>Base &amp; Ethereum Receipt Verifier</div>
             </div>
             <div className="bg-panel" style={{ border: '1px solid var(--color-border)', padding: '16px', borderRadius: '6px' }}>

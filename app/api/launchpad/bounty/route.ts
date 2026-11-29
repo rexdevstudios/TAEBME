@@ -3,6 +3,7 @@ import { ApiResponse } from '@packages/shared/contracts/api-contracts';
 import { BountyCampaign } from '@packages/shared/types/domain';
 import { isValidCampaignTrustTier, CampaignTrustTier } from '@packages/shared/types/trust';
 import { defaultBountyDbAdapter } from '@packages/shared/db-pool';
+import { upstashRedis } from '@packages/shared/redis-client';
 import { notifyPublicTelegramChannelBestEffort } from '@packages/notifications/webhook-dispatcher';
 import {
   encodeRequiredFollowInDescription,
@@ -10,9 +11,37 @@ import {
   parseRequiredFollowFromDescription,
 } from '@packages/shared/airdrop-referral';
 
+const BOUNTY_LIST_CACHE_KEY = 'launchpad:bounty:list:v1';
+const BOUNTY_LIST_CACHE_TTL_SEC = 30;
+
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const launchId = searchParams.get('launchId') || undefined;
+
+  if (!launchId && upstashRedis.isConfigured()) {
+    try {
+      const cached = await upstashRedis.get<string>(BOUNTY_LIST_CACHE_KEY);
+      if (cached) {
+        const parsed = typeof cached === 'string' ? JSON.parse(cached) : cached;
+        if (Array.isArray(parsed)) {
+          return NextResponse.json(
+            {
+              success: true,
+              cached: true,
+              data: parsed,
+              timestamp: new Date().toISOString(),
+            },
+            {
+              status: 200,
+              headers: { 'Cache-Control': 'public, s-maxage=15, stale-while-revalidate=45' },
+            }
+          );
+        }
+      }
+    } catch {
+      // Non-blocking cache fallback
+    }
+  }
 
   const campaigns = await defaultBountyDbAdapter.listCampaigns(launchId);
   const serialized = campaigns.map((c) => ({
@@ -21,12 +50,19 @@ export async function GET(req: NextRequest) {
     requiredFollowHandle: parseRequiredFollowFromDescription((c as any).description),
   }));
 
+  if (!launchId && upstashRedis.isConfigured()) {
+    await upstashRedis.set(BOUNTY_LIST_CACHE_KEY, serialized, BOUNTY_LIST_CACHE_TTL_SEC).catch(() => {});
+  }
+
   const response: ApiResponse<typeof serialized> = {
     success: true,
     data: serialized,
     timestamp: new Date().toISOString(),
   };
-  return NextResponse.json(response);
+  return NextResponse.json(response, {
+    status: 200,
+    headers: { 'Cache-Control': 'public, s-maxage=15, stale-while-revalidate=45' },
+  });
 }
 
 import { requireCapability } from '@packages/auth/session';
@@ -108,6 +144,10 @@ export async function POST(req: NextRequest) {
 
     const savedId = await defaultBountyDbAdapter.createCampaign(newCampaign);
     newCampaign.id = savedId;
+
+    if (upstashRedis.isConfigured()) {
+      await upstashRedis.del(BOUNTY_LIST_CACHE_KEY).catch(() => {});
+    }
 
     await notifyPublicTelegramChannelBestEffort({
       event: 'AIRDROP_CAMPAIGN_CREATED',

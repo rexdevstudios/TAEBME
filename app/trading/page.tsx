@@ -585,10 +585,16 @@ export default function TradingPage() {
     setProposalStatus('PENDING');
     setActionFeedback(null);
     fetchMarketData();
+    const pollIntervalMs =
+      interval === '1m' || interval === '5m'
+        ? 10000
+        : interval === '15m' || interval === '1h'
+          ? 25000
+          : 60000;
     const timer = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       fetchMarketData();
-    }, 8000);
+    }, pollIntervalMs);
     const onVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
         fetchMarketData();

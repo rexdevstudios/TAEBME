@@ -13,6 +13,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requireActiveSession } from '@packages/auth/session';
 import { rateLimiter } from '@packages/auth/rate-limiter';
 import { defaultBillingDbAdapter, getDbPool } from '@packages/shared/db-pool';
+import { upstashRedis } from '@packages/shared/redis-client';
 import {
   MARKETPLACE_CREATOR_SHARE_PCT,
   MARKETPLACE_PLATFORM_FEE_PCT,
@@ -26,8 +27,36 @@ import { notifyPublicTelegramChannelBestEffort } from '@packages/notifications/w
 
 export const dynamic = 'force-dynamic';
 
+const MARKETPLACE_CACHE_KEY = 'agent:marketplace:v1';
+const MARKETPLACE_CACHE_TTL_SEC = 30;
+
 export async function GET() {
   try {
+    if (upstashRedis.isConfigured()) {
+      try {
+        const cached = await upstashRedis.get<string>(MARKETPLACE_CACHE_KEY);
+        if (cached) {
+          const parsed = typeof cached === 'string' ? JSON.parse(cached) : cached;
+          if (parsed && Array.isArray(parsed.presets)) {
+            return NextResponse.json(
+              {
+                success: true,
+                cached: true,
+                data: parsed,
+                timestamp: new Date().toISOString(),
+              },
+              {
+                status: 200,
+                headers: { 'Cache-Control': 'public, s-maxage=15, stale-while-revalidate=45' },
+              }
+            );
+          }
+        }
+      } catch {
+        // Non-blocking cache fallback
+      }
+    }
+
     const rawPresets = await defaultBillingDbAdapter.getMarketplacePresets();
     const kolMap = new Map<string, KolProfileSample>();
     const pool = getDbPool();
@@ -58,14 +87,18 @@ export async function GET() {
       }
     }
     const presets = enrichMarketplacePresetsWithKolStatus(rawPresets, kolMap);
+    const payload = {
+      presets,
+      creatorSharePct: MARKETPLACE_CREATOR_SHARE_PCT,
+      platformFeePct: MARKETPLACE_PLATFORM_FEE_PCT,
+    };
+    if (upstashRedis.isConfigured()) {
+      await upstashRedis.set(MARKETPLACE_CACHE_KEY, payload, MARKETPLACE_CACHE_TTL_SEC).catch(() => {});
+    }
     return NextResponse.json(
       {
         success: true,
-        data: {
-          presets,
-          creatorSharePct: MARKETPLACE_CREATOR_SHARE_PCT,
-          platformFeePct: MARKETPLACE_PLATFORM_FEE_PCT,
-        },
+        data: payload,
         timestamp: new Date().toISOString(),
       },
       {
@@ -125,6 +158,10 @@ export async function POST(req: NextRequest) {
         creatorWallet: session.walletAddress,
       });
 
+      if (upstashRedis.isConfigured()) {
+        await upstashRedis.del(MARKETPLACE_CACHE_KEY).catch(() => {});
+      }
+
       await notifyPublicTelegramChannelBestEffort({
         event: 'SIGNAL_PRESET_PUBLISHED',
         title: `New Signal Strategy Preset: ${created.title}`,
@@ -174,6 +211,9 @@ export async function POST(req: NextRequest) {
           { success: false, error: subRes.error || 'SUBSCRIBE_FAILED', timestamp: new Date().toISOString() },
           { status }
         );
+      }
+      if (upstashRedis.isConfigured()) {
+        await upstashRedis.del(MARKETPLACE_CACHE_KEY).catch(() => {});
       }
       return NextResponse.json(
         { success: true, data: subRes, timestamp: new Date().toISOString() },
