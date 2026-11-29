@@ -147,6 +147,7 @@ const UNIT_TEST_FILES = [
   "tests/batch-ge-ci-zero-warning-hygiene.test.ts",
   "tests/batch-gf-cloudflare-wrangler-v4-ci.test.ts",
   "tests/batch-gg-zero-alert-sepolia-and-autowire.test.ts",
+  "tests/batch-gh-onchain-deploy-wizard.test.ts",
   "tests/p1-06-binance-worker.test.ts",
   "tests/p1-09-trade-intent-killswitch.test.ts",
   "tests/token-identifier.test.ts"

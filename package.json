@@ -46,6 +46,7 @@
     "wire:launchpad": "bun run scripts/wire-launchpad-env.ts",
     "cf:deploy:cron": "cd workers/cloudflare-autopilot-cron && npx wrangler deploy",
     "ops:setup:zero-vps": "pwsh -ExecutionPolicy Bypass -File scripts/setup-zero-vps-ops.ps1",
+    "ops:deploy:launchpad": "pwsh -ExecutionPolicy Bypass -File scripts/setup-launchpad-onchain.ps1",
     "verify:all": "npx tsc -p tsconfig.vercel.json --noEmit && bun run verify:unit && bun run verify:whitebox && bun run verify:sim",
     "typecheck": "tsc --noEmit",
     "db:seed": "npx tsx scripts/seed-db.ts",

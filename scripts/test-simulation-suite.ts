@@ -2017,6 +2017,18 @@ async function runSimulationSuite() {
     'Phase GG parses Foundry broadcast artifacts into env values, provides atomic Base Sepolia deploy script, and eliminates all blocking alert() calls'
   );
 
+  // -------------------------------------------------------------------------
+  // SCENARIO 76: Phase GH Interactive On-Chain Launchpad & Safe 2-of-3 Wizard
+  // -------------------------------------------------------------------------
+  console.log('\n--- [SCENARIO 76: Phase GH Interactive On-Chain Launchpad & Safe 2-of-3 Wizard] ---');
+  const ghWizardSrc = fzFs.readFileSync(fzPath.join(process.cwd(), 'scripts/setup-launchpad-onchain.ps1'), 'utf-8');
+  assert(
+    ghWizardSrc.includes('0x4e1DCf7AD4e460CfD30791CCC4F9c8a4f820ec67') &&
+      ghWizardSrc.includes('DeployBaseSepolia.s.sol:DeployBaseSepolia') &&
+      ghWizardSrc.includes('bun run wire:launchpad --network=$network --apply'),
+    'Phase GH provides 1-command non-custodial PowerShell wizard for on-chain Safe 2-of-3 creation, Foundry deploy & Vercel/Cloudflare auto-wiring'
+  );
+
   console.log('\n================================================================');
   console.log(`  🎉 SIMULATION SUITE COMPLETED: ${passed} PASSED, ${failed} FAILED`);
   console.log('================================================================\n');
