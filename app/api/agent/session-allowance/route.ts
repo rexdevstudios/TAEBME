@@ -7,6 +7,7 @@
  * - Clamps daily on-chain spend allowance against the user's active billing tier ceiling.
  */
 
+import crypto from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireCapability } from '@packages/auth/session';
 import { defaultBillingDbAdapter, ensureUserEntity, getDbPool } from '@packages/shared/db-pool';
@@ -185,13 +186,22 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const rawSignature = typeof body?.signature === 'string' ? body.signature.trim() : '';
+    const explicitNonce =
+      typeof body?.nonce === 'string' && /^0x[a-fA-F0-9]{64}$/.test(body.nonce.trim())
+        ? body.nonce.trim()
+        : undefined;
+    // Phase FX: Issue a fresh cryptographically random 32-byte nonce on unsigned prepare calls
+    // so revoking and immediately re-signing never collides with HTTP 409 REPLAYED_EIP712_DIGEST.
+    const effectiveNonce =
+      explicitNonce ?? (!rawSignature ? `0x${crypto.randomBytes(32).toString('hex')}` : undefined);
+
     const eip712TypedData = buildSessionAllowanceTypedData({
       ownerAddress: auth.walletAddress,
       spec: validated,
-      nonce: typeof body?.nonce === 'string' ? body.nonce : undefined,
+      nonce: effectiveNonce,
     });
 
-    const rawSignature = typeof body?.signature === 'string' ? body.signature.trim() : '';
     let signatureVerified = false;
     let recoveredSigner: string | undefined;
 

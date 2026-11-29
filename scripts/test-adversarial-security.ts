@@ -282,6 +282,50 @@ async function main() {
       execCronUnauth.status === 401,
       `Unauthorized cron call rejected on GET /api/cron/execute-pending-intents (HTTP ${execCronUnauth.status})`
     );
+    const chainEventsCronUnauth = await fetch(`${BASE_URL}/api/cron/chain-events-sync`, {
+      method: 'GET',
+      headers: { Authorization: 'Bearer invalid-cron-secret-attempt' },
+    });
+    assert(
+      chainEventsCronUnauth.status === 401,
+      `Unauthorized cron call rejected on GET /api/cron/chain-events-sync (HTTP ${chainEventsCronUnauth.status})`
+    );
+    const reorgCronUnauth = await fetch(`${BASE_URL}/api/cron/reorg-sweep`, {
+      method: 'GET',
+      headers: { Authorization: 'Bearer invalid-cron-secret-attempt' },
+    });
+    assert(
+      reorgCronUnauth.status === 401,
+      `Unauthorized cron call rejected on GET /api/cron/reorg-sweep (HTTP ${reorgCronUnauth.status})`
+    );
+    const treasuryHijackRes = await fetch(`${BASE_URL}/api/billing/plans`, {
+      method: 'POST',
+      headers: attackerHeaders,
+      body: JSON.stringify({
+        action: 'update-platform-config',
+        treasuryWallet: '0x408Fca5F7ABf0A1C014Bf12095FbD3c0e4131621',
+      }),
+    });
+    assert(
+      treasuryHijackRes.status === 403,
+      `Non-admin treasury hijack blocked on POST /api/billing/plans (HTTP ${treasuryHijackRes.status})`
+    );
+    const forgedEip712Res = await fetch(`${BASE_URL}/api/agent/session-allowance`, {
+      method: 'POST',
+      headers: attackerHeaders,
+      body: JSON.stringify({
+        delegateAddress: attacker.address,
+        chainId: 8453,
+        dailySpendCapUsd: 100,
+        allowedContracts: ['0x0000000000001fF3684f28c67538d4D072C22734'],
+        allowedActions: ['SWAP_DEX'],
+        signature: `0x${'cd'.repeat(65)}`,
+      }),
+    });
+    assert(
+      forgedEip712Res.status === 401,
+      `Forged EIP-712 session allowance signature rejected on POST /api/agent/session-allowance (HTTP ${forgedEip712Res.status})`
+    );
 
     // Cleanup Victim key & sessions
     for (const kid of victimKeyIds) {

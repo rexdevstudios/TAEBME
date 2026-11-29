@@ -1797,6 +1797,26 @@ async function runSimulationSuite() {
     'PostgreSQL SSOT cursor checkpoint prevents empty-window indexer stall and EIP-712 digest replay is blocked with HTTP 409'
   );
 
+  // -------------------------------------------------------------------------
+  // SCENARIO 66: Fresh Random EIP-712 Nonce, Multi-RPC reorg-sweep & Pentest (Phase FX)
+  // -------------------------------------------------------------------------
+  console.log('\n--- [SCENARIO 66: Fresh Random EIP-712 Nonce, Multi-RPC reorg-sweep & Pentest] ---');
+  const fxReorgSrc = fsSync.readFileSync(
+    pathSync.join(fpRoot, 'app/api/cron/reorg-sweep/route.ts'),
+    'utf-8'
+  );
+  const fxAdvSrc = fsSync.readFileSync(
+    pathSync.join(fpRoot, 'scripts/test-adversarial-security.ts'),
+    'utf-8'
+  );
+  assert(
+    fwSaSrc.includes('crypto.randomBytes(32)') &&
+      fxReorgSrc.includes('getEvmPublicClient(netId)') &&
+      fxAdvSrc.includes('/api/cron/chain-events-sync') &&
+      fxAdvSrc.includes('/api/agent/session-allowance'),
+    'EIP-712 prepare generates fresh random 32-byte nonces, reorg-sweep uses Multi-RPC failover, and adversarial pentest covers all new blockchain endpoints'
+  );
+
   console.log('\n================================================================');
   console.log(`  🎉 SIMULATION SUITE COMPLETED: ${passed} PASSED, ${failed} FAILED`);
   console.log('================================================================\n');

@@ -14,7 +14,7 @@ import {
   defaultRpcManager,
 } from '@packages/shared/db-pool';
 import { PublishedSnapshotReorgSweeper } from '@packages/launchpad/reorg-sweeper';
-
+import { getEvmPublicClient } from '@packages/launchpad/evm-verifier';
 import { isCronAuthorized } from '@packages/auth/cron-auth';
 
 export const dynamic = 'force-dynamic';
@@ -40,6 +40,22 @@ export async function GET(req: NextRequest) {
     const sweeper = new PublishedSnapshotReorgSweeper(
       defaultBountyMerkleSnapshotDbAdapter,
       async (netId) => {
+        const multiRpcClient = getEvmPublicClient(netId);
+        if (multiRpcClient) {
+          return {
+            getNetwork: async () => {
+              const chainId = await multiRpcClient.getChainId();
+              return { chainId: BigInt(chainId) };
+            },
+            call: async (tx) => {
+              const res = await multiRpcClient.call({
+                to: tx.to as `0x${string}`,
+                data: tx.data as `0x${string}`,
+              });
+              return res.data || '0x';
+            },
+          };
+        }
         const rpcUrl = await defaultRpcManager.getActiveHttpRpc(netId, 'LAUNCHPAD');
         const provider = new ethers.JsonRpcProvider(rpcUrl);
         return {
