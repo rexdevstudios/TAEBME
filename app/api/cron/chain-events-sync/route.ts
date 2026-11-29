@@ -40,7 +40,9 @@ export async function GET(req: NextRequest) {
 
   try {
     const { searchParams } = new URL(req.url);
-    const defaultNet = getAppEnvironment() === 'testnet' ? 'base-sepolia' : 'base-mainnet';
+    const explicitChainId = Number(process.env.NEXT_PUBLIC_DEFAULT_CHAIN_ID || '');
+    const defaultNet =
+      getAppEnvironment() === 'testnet' || explicitChainId === 84532 ? 'base-sepolia' : 'base-mainnet';
     const networkId = (searchParams.get('networkId') || defaultNet).trim().toLowerCase();
     const overrideContract = (searchParams.get('contractAddress') || '').trim();
 
