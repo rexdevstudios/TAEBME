@@ -90,25 +90,94 @@ async function settleBountyClaimHandler(
 
     // 4. Resolve Claimant Identity & Verify Caller Ownership
     let claimantWallet = '';
+    let kolProfile: import('@/packages/shared/types/domain').KolProfile | null = null;
+
     if (claim.kolUserId && ethers.isAddress(claim.kolUserId)) {
       claimantWallet = claim.kolUserId.toLowerCase();
     } else if (claim.kolId && ethers.isAddress(claim.kolId)) {
       claimantWallet = claim.kolId.toLowerCase();
     } else if (claim.kolId) {
-      const kolProfile = await defaultKolDbAdapter.getKolProfile(claim.kolId);
+      kolProfile = await defaultKolDbAdapter.getKolProfile(claim.kolId);
       if (kolProfile?.userId && ethers.isAddress(kolProfile.userId)) {
         claimantWallet = kolProfile.userId.toLowerCase();
       }
     }
-    if (!claimantWallet && claim.kolId) {
-      claimantWallet = claim.kolId.toLowerCase();
+
+    // Alternative resolution: If claimantWallet is still unresolved, try resolving via claim.kolUserId or database pool
+    if (!claimantWallet && !kolProfile && claim.kolUserId) {
+      kolProfile = await defaultKolDbAdapter.getKolProfile(claim.kolUserId);
+      if (kolProfile?.userId && ethers.isAddress(kolProfile.userId)) {
+        claimantWallet = kolProfile.userId.toLowerCase();
+      }
     }
 
+    if (!claimantWallet) {
+      const pool = getDbPool();
+      if (pool) {
+        try {
+          const candidateUserId = (claim.kolUserId && isUuid(claim.kolUserId))
+            ? claim.kolUserId
+            : (kolProfile?.userId && isUuid(kolProfile.userId))
+              ? kolProfile.userId
+              : null;
+
+          if (candidateUserId) {
+            const wRes = await pool.query(
+              `SELECT address FROM wallets WHERE user_id = $1 AND chain_type = 'EVM' ORDER BY is_primary DESC, created_at ASC, id ASC LIMIT 1`,
+              [candidateUserId]
+            );
+            if (wRes.rows.length > 0 && ethers.isAddress(wRes.rows[0].address)) {
+              claimantWallet = wRes.rows[0].address.toLowerCase();
+            }
+          }
+
+          if (!claimantWallet && claim.kolId && isUuid(claim.kolId)) {
+            const wRes = await pool.query(
+              `SELECT w.address FROM kol_profiles kp
+               JOIN wallets w ON w.user_id = kp.user_id
+               WHERE (kp.id = $1 OR kp.user_id = $1) AND w.chain_type = 'EVM'
+               ORDER BY w.is_primary DESC, w.created_at ASC, w.id ASC LIMIT 1`,
+              [claim.kolId]
+            );
+            if (wRes.rows.length > 0 && ethers.isAddress(wRes.rows[0].address)) {
+              claimantWallet = wRes.rows[0].address.toLowerCase();
+            }
+          }
+        } catch (dbErr: any) {
+          console.error('[POST /api/launchpad/bounty/settle] Database query error resolving claimant wallet:', dbErr);
+          return NextResponse.json(
+            {
+              success: false,
+              error: 'DATABASE_QUERY_ERROR: Gagal melakukan resolusi wallet pemilik klaim dari database.',
+            },
+            { status: 500 }
+          );
+        }
+      }
+    }
+
+    // Strict format validation: claimantWallet MUST be a valid EVM address
+    if (!claimantWallet || !ethers.isAddress(claimantWallet)) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: 'CLAIMANT_WALLET_NOT_FOUND: Alamat wallet pemilik klaim tidak dapat ditentukan atau tidak valid.',
+        },
+        { status: 400 }
+      );
+    }
+
+    // Separate ownership validation: caller MUST be admin or the authenticated claimant
     const isAdmin = session.user.roles.some((r) => ['SUPER_ADMIN', 'SYSTEM_ADMIN'].includes(r));
-    if (!isAdmin && claimantWallet) {
+    if (!isAdmin) {
       const isClaimant =
         session.walletAddress.toLowerCase() === claimantWallet ||
-        session.user.userId.toLowerCase() === claimantWallet;
+        Boolean(
+          session.user.userId && (
+            (Boolean(claim.kolUserId) && session.user.userId.toLowerCase() === claim.kolUserId.toLowerCase()) ||
+            (Boolean(kolProfile?.userId) && session.user.userId.toLowerCase() === kolProfile!.userId.toLowerCase())
+          )
+        );
       if (!isClaimant) {
         return NextResponse.json(
           { success: false, error: 'FORBIDDEN: Anda tidak berwenang untuk menyelesaikan klaim ini.' },

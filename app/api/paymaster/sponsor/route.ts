@@ -1,20 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { GaslessPaymasterService } from '@/packages/launchpad/gasless-paymaster';
 import { ethers } from 'ethers';
-import { authenticateSession } from '@packages/auth/session';
+import { requireActiveSession } from '@packages/auth/session';
 import { rateLimiter } from '@packages/auth/rate-limiter';
 import { getDbPool } from '@/packages/shared/db-pool';
 
 export async function POST(req: NextRequest) {
   try {
-    // 1. Mandatory SIWE Session Authentication
-    const session = await authenticateSession(req);
-    if (!session) {
-      return NextResponse.json(
-        { success: false, error: 'UNAUTHORIZED: Valid SIWE session required.' },
-        { status: 401 }
-      );
-    }
+    // 1. Mandatory SIWE Session Authentication & Active Account Authorization (Fail-Closed)
+    const session = await requireActiveSession(req);
 
     // 2. Strict Rate Limiting (3 requests / hour / wallet, FAIL_CLOSED)
     const rateLimitKey = `ratelimit:paymaster:${session.walletAddress.toLowerCase()}`;
@@ -141,14 +135,43 @@ export async function POST(req: NextRequest) {
   } catch (error: any) {
     console.error('[POST /api/paymaster/sponsor] Error:', error);
     const message = error?.message || 'PAYMASTER_SPONSORSHIP_FAILED';
+
+    if (message.startsWith('UNAUTHORIZED')) {
+      return NextResponse.json(
+        { success: false, error: message },
+        { status: 401 }
+      );
+    }
+
+    if (message.startsWith('AUTH_ACCOUNT_') || message.startsWith('FORBIDDEN') || message.startsWith('RBAC_FORBIDDEN')) {
+      return NextResponse.json(
+        { success: false, error: message },
+        { status: 403 }
+      );
+    }
+
+    if (message.startsWith('DATABASE_UNAVAILABLE') || message.includes('DATABASE_UNAVAILABLE')) {
+      return NextResponse.json(
+        { success: false, error: 'DATABASE_UNAVAILABLE: Database service temporarily unavailable. Please retry shortly.' },
+        { status: 503 }
+      );
+    }
+
     const isSignerUnavailable =
       message.includes('PAYMASTER_SIGNER_UNCONFIGURED') ||
       message.includes('PAYMASTER_SIGNER_UNAVAILABLE') ||
       message.includes('SERVICE_UNAVAILABLE');
 
+    if (isSignerUnavailable) {
+      return NextResponse.json(
+        { success: false, error: 'PAYMASTER_SIGNER_UNAVAILABLE: Paymaster signing service temporarily unavailable.' },
+        { status: 503 }
+      );
+    }
+
     return NextResponse.json(
-      { success: false, error: message },
-      { status: isSignerUnavailable ? 503 : 500 }
+      { success: false, error: 'PAYMASTER_SPONSORSHIP_FAILED' },
+      { status: 500 }
     );
   }
 }

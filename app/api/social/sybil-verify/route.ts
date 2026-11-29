@@ -1,19 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { SybilResistanceService } from '@/packages/social/sybil-resistance-service';
 import { getTrustEvidenceService } from '@/packages/shared/db-pool';
-import { authenticateSession } from '@/packages/auth/session';
+import { requireActiveSession } from '@/packages/auth/session';
 import { ethers } from 'ethers';
 
 export async function POST(req: NextRequest) {
   try {
-    // 1. Enforce SIWE Session Authentication (Fail-Closed)
-    const session = await authenticateSession(req);
-    if (!session) {
-      return NextResponse.json(
-        { success: false, error: 'UNAUTHORIZED: Valid cryptographic SIWE session token required for sybil verification' },
-        { status: 401 }
-      );
-    }
+    // 1. Enforce SIWE Session Authentication & Active Account Status (Fail-Closed)
+    const session = await requireActiveSession(req);
 
     const body = await req.json().catch(() => ({}));
     const { mode, walletAddress, minScore, worldIdPayload, campaignId } = body;
@@ -112,8 +106,18 @@ export async function POST(req: NextRequest) {
       });
     }
   } catch (error: any) {
+    const msg = error?.message || 'SYBIL_VERIFICATION_FAILED';
+    if (msg.startsWith('UNAUTHORIZED')) {
+      return NextResponse.json({ success: false, error: msg }, { status: 401 });
+    }
+    if (msg.startsWith('AUTH_ACCOUNT_') || msg.startsWith('FORBIDDEN') || msg.startsWith('RBAC_FORBIDDEN')) {
+      return NextResponse.json({ success: false, error: msg }, { status: 403 });
+    }
+    if (msg.startsWith('DATABASE_UNAVAILABLE')) {
+      return NextResponse.json({ success: false, error: 'DATABASE_UNAVAILABLE: Database service temporarily unavailable. Please retry shortly.' }, { status: 503 });
+    }
     return NextResponse.json(
-      { success: false, error: error.message || 'SYBIL_VERIFICATION_FAILED' },
+      { success: false, error: 'SYBIL_VERIFICATION_FAILED' },
       { status: 500 }
     );
   }

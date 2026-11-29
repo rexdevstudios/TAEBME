@@ -28,37 +28,69 @@ export class UpstashRedisClient {
   get restUrl(): string {
     if (this.configUrl) return this.configUrl;
     const env = getAppEnvironment();
-
-    if (env === 'testnet') {
-      const testnetUrl = process.env.UPSTASH_REDIS_REST_URL_TESTNET?.trim();
-      return testnetUrl || '';
-    }
+    const rawNodeEnv = process.env.NODE_ENV;
+    const nodeEnv = typeof rawNodeEnv === 'string' ? rawNodeEnv.trim().toLowerCase() : undefined;
 
     if (env === 'production') {
+      if (nodeEnv !== 'production') {
+        return ''; // Non-production runtime cannot select production Redis
+      }
       return process.env.UPSTASH_REDIS_REST_URL?.trim() || '';
     }
 
-    // Dev / Test
-    const customUrl = process.env.UPSTASH_REDIS_REST_URL_TESTNET?.trim() || process.env.UPSTASH_REDIS_REST_URL?.trim();
-    return customUrl || '';
+    if (env === 'testnet') {
+      return process.env.UPSTASH_REDIS_REST_URL_TESTNET?.trim() || '';
+    }
+
+    if (env === 'development') {
+      const devUrl =
+        process.env.UPSTASH_REDIS_REST_URL_DEV?.trim() ||
+        process.env.UPSTASH_REDIS_REST_URL_TESTNET?.trim();
+      return devUrl || '';
+    }
+
+    if (env === 'test') {
+      const testUrl =
+        process.env.UPSTASH_REDIS_REST_URL_TEST?.trim() ||
+        process.env.UPSTASH_REDIS_REST_URL_TESTNET?.trim();
+      return testUrl || '';
+    }
+
+    return '';
   }
 
   get restToken(): string {
     if (this.configToken) return this.configToken;
     const env = getAppEnvironment();
-
-    if (env === 'testnet') {
-      const testnetToken = process.env.UPSTASH_REDIS_REST_TOKEN_TESTNET?.trim();
-      return testnetToken || '';
-    }
+    const rawNodeEnv = process.env.NODE_ENV;
+    const nodeEnv = typeof rawNodeEnv === 'string' ? rawNodeEnv.trim().toLowerCase() : undefined;
 
     if (env === 'production') {
+      if (nodeEnv !== 'production') {
+        return ''; // Non-production runtime cannot select production Redis
+      }
       return process.env.UPSTASH_REDIS_REST_TOKEN?.trim() || '';
     }
 
-    // Dev / Test
-    const customToken = process.env.UPSTASH_REDIS_REST_TOKEN_TESTNET?.trim() || process.env.UPSTASH_REDIS_REST_TOKEN?.trim();
-    return customToken || '';
+    if (env === 'testnet') {
+      return process.env.UPSTASH_REDIS_REST_TOKEN_TESTNET?.trim() || '';
+    }
+
+    if (env === 'development') {
+      const devToken =
+        process.env.UPSTASH_REDIS_REST_TOKEN_DEV?.trim() ||
+        process.env.UPSTASH_REDIS_REST_TOKEN_TESTNET?.trim();
+      return devToken || '';
+    }
+
+    if (env === 'test') {
+      const testToken =
+        process.env.UPSTASH_REDIS_REST_TOKEN_TEST?.trim() ||
+        process.env.UPSTASH_REDIS_REST_TOKEN_TESTNET?.trim();
+      return testToken || '';
+    }
+
+    return '';
   }
 
   /**

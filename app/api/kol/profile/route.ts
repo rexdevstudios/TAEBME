@@ -28,22 +28,14 @@ export async function GET(req: NextRequest) {
   return NextResponse.json(response);
 }
 
-import { authenticateSession } from '@packages/auth/session';
+import { requireActiveSession } from '@packages/auth/session';
 
 import { FarcasterLensService } from '@packages/social/farcaster-lens-service';
 
 export async function POST(req: NextRequest) {
   try {
-    // SG-02: Require valid authenticated session
-    const session = await authenticateSession(req);
-    if (!session) {
-      const res: ApiResponse<null> = {
-        success: false,
-        error: { code: 'UNAUTHORIZED', message: 'Valid SIWE session required to manage KOL profile' },
-        timestamp: new Date().toISOString(),
-      };
-      return NextResponse.json(res, { status: 401 });
-    }
+    // SG-02: Require valid authenticated session and ACTIVE account status (Fail-Closed)
+    const session = await requireActiveSession(req);
 
     const body = await req.json().catch(() => ({}));
     const { userId, walletAddress, twitterHandle, followersCount, farcasterFid, farcasterUsername, lensHandle } = body;
@@ -158,7 +150,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(response, { status: 201 });
   } catch (error) {
     // SEC-02: Catch twitter_handle uniqueness conflict from PostgreSQL (error 23505)
-    // specifically and map it to HTTP 409. All other errors remain HTTP 400.
+    // specifically and map it to HTTP 409.
     if (error instanceof HandleConflictError) {
       const res: ApiResponse<null> = {
         success: false,
@@ -167,6 +159,35 @@ export async function POST(req: NextRequest) {
       };
       return NextResponse.json(res, { status: 409 });
     }
+
+    const errMessage = (error as Error)?.message || '';
+    if (errMessage.startsWith('UNAUTHORIZED')) {
+      const res: ApiResponse<null> = {
+        success: false,
+        error: { code: 'UNAUTHORIZED', message: errMessage },
+        timestamp: new Date().toISOString(),
+      };
+      return NextResponse.json(res, { status: 401 });
+    }
+
+    if (errMessage.startsWith('AUTH_ACCOUNT_') || errMessage.startsWith('FORBIDDEN') || errMessage.startsWith('RBAC_FORBIDDEN')) {
+      const res: ApiResponse<null> = {
+        success: false,
+        error: { code: 'FORBIDDEN', message: errMessage },
+        timestamp: new Date().toISOString(),
+      };
+      return NextResponse.json(res, { status: 403 });
+    }
+
+    if (errMessage.startsWith('DATABASE_UNAVAILABLE')) {
+      const res: ApiResponse<null> = {
+        success: false,
+        error: { code: 'DATABASE_UNAVAILABLE', message: 'Database service temporarily unavailable. Please retry shortly.' },
+        timestamp: new Date().toISOString(),
+      };
+      return NextResponse.json(res, { status: 503 });
+    }
+
     const res: ApiResponse<null> = {
       success: false,
       error: { code: 'REGISTRATION_FAILED', message: (error as Error).message },

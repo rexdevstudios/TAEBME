@@ -22,6 +22,9 @@ export interface EnvironmentConfig {
 }
 
 const ALLOWED_DOMAINS: Record<string, AppEnvironment> = {
+  'pndigi.site': 'production',
+  'www.pndigi.site': 'production',
+  'testnet.pndigi.site': 'testnet',
   'rbtrade.fun': 'production',
   'www.rbtrade.fun': 'production',
   'testnet.rbtrade.fun': 'testnet',
@@ -31,27 +34,113 @@ const ALLOWED_DOMAINS: Record<string, AppEnvironment> = {
 };
 
 /**
- * Resolves active application environment.
- * Priority: APP_ENV -> NEXT_PUBLIC_APP_ENV -> NODE_ENV mapping
+ * Validates and normalizes an environment variable value.
+ * Strict rules:
+ * - If key is present in process.env, it must be a non-empty string.
+ * - Whitespace-only strings are rejected with SECURITY_MISCONFIGURATION.
+ * - Normalizes allowed aliases:
+ *     production / prod -> production
+ *     testnet / staging -> testnet
+ *     development / dev -> development
+ *     test -> test
+ * - Any unrecognized value is rejected with SECURITY_MISCONFIGURATION.
+ */
+export function parseAndNormalizeEnv(key: string, rawVal: unknown): AppEnvironment | null {
+  if (rawVal === undefined) return null;
+  if (typeof rawVal !== 'string') {
+    throw new Error(`SECURITY_MISCONFIGURATION: ${key} must be a string.`);
+  }
+  const trimmed = rawVal.trim();
+  if (trimmed.length === 0) {
+    throw new Error(`SECURITY_MISCONFIGURATION: ${key} is configured but is empty or whitespace-only.`);
+  }
+  const lower = trimmed.toLowerCase();
+  if (lower === 'production' || lower === 'prod') return 'production';
+  if (lower === 'testnet' || lower === 'staging') return 'testnet';
+  if (lower === 'development' || lower === 'dev') return 'development';
+  if (lower === 'test') return 'test';
+
+  throw new Error(
+    `SECURITY_MISCONFIGURATION: Unrecognized ${key} value "${rawVal}". Allowed environments: production, testnet, development, test.`
+  );
+}
+
+/**
+ * Resolves active application environment with strict fail-closed security.
+ * Invariants:
+ * 1. Strict separation of testnet and production.
+ * 2. In NODE_ENV=production, APP_ENV is mandatory and cannot be 'development' or 'test'.
+ * 3. Client NEXT_PUBLIC_APP_ENV cannot independently authorize production server runtime.
+ * 4. Conflicting explicit environments throw ENVIRONMENT_CONFLICT immediately.
+ * 5. Whitespace-only and unknown environment values throw SECURITY_MISCONFIGURATION.
+ * 6. Zero heuristic environment guessing (no chain ID or URL-based inference).
  */
 export function getAppEnvironment(): AppEnvironment {
-  const custom = (process.env.APP_ENV || process.env.NEXT_PUBLIC_APP_ENV)?.toLowerCase()?.trim();
-  if (custom === 'production' || custom === 'prod') return 'production';
-  if (custom === 'testnet' || custom === 'staging') return 'testnet';
-  if (custom === 'development' || custom === 'dev') return 'development';
-  if (custom === 'test') return 'test';
+  const appEnv = parseAndNormalizeEnv('APP_ENV', process.env.APP_ENV);
+  const publicEnv = parseAndNormalizeEnv('NEXT_PUBLIC_APP_ENV', process.env.NEXT_PUBLIC_APP_ENV);
 
-  const nodeEnv = process.env.NODE_ENV?.toLowerCase()?.trim();
-  if (nodeEnv === 'test') return 'test';
-  if (nodeEnv === 'production') {
-    // If NEXT_PUBLIC_DEFAULT_CHAIN_ID or NEXT_PUBLIC_APP_URL indicates testnet
-    const defaultChain = process.env.NEXT_PUBLIC_DEFAULT_CHAIN_ID?.trim();
-    if (defaultChain === '84532') return 'testnet';
-    const appUrl = process.env.NEXT_PUBLIC_APP_URL?.toLowerCase()?.trim() || '';
-    if (appUrl.includes('testnet')) return 'testnet';
-    return 'production';
+  // 1. Strict Conflict Detection
+  if (appEnv && publicEnv && appEnv !== publicEnv) {
+    throw new Error(
+      `ENVIRONMENT_CONFLICT: Server APP_ENV ("${process.env.APP_ENV}") conflicts with client NEXT_PUBLIC_APP_ENV ("${process.env.NEXT_PUBLIC_APP_ENV}").`
+    );
   }
 
+  // 2. Normalize and check NODE_ENV
+  const rawNodeEnv = process.env.NODE_ENV;
+  const nodeEnv = typeof rawNodeEnv === 'string' ? rawNodeEnv.trim().toLowerCase() : undefined;
+
+  // Validate NODE_ENV allowlist if explicitly set
+  if (nodeEnv !== undefined && nodeEnv !== 'production' && nodeEnv !== 'development' && nodeEnv !== 'test') {
+    throw new Error(
+      `SECURITY_MISCONFIGURATION: Unrecognized NODE_ENV value "${rawNodeEnv}". Allowed runtimes: production, development, test.`
+    );
+  }
+
+  // 3. Mandatory Production Runtime Policy
+  if (nodeEnv === 'production') {
+    if (!appEnv) {
+      throw new Error(
+        'SECURITY_MISCONFIGURATION: APP_ENV must be explicitly configured in production runtime (NODE_ENV=production). NEXT_PUBLIC_APP_ENV cannot independently authorize server runtime.'
+      );
+    }
+    if (appEnv === 'development' || appEnv === 'test') {
+      throw new Error(
+        `SECURITY_MISCONFIGURATION: APP_ENV="${process.env.APP_ENV}" is forbidden when NODE_ENV=production. Development and test modes cannot run in a production runtime.`
+      );
+    }
+    return appEnv;
+  }
+
+  // 4. Non-Production Runtime Policy (development, test, or undefined)
+  // CRITICAL INVARIANT: APP_ENV=production is strictly forbidden in non-production runtimes!
+  if (appEnv === 'production') {
+    throw new Error(
+      `SECURITY_MISCONFIGURATION: APP_ENV="production" is forbidden in non-production runtime (NODE_ENV=${rawNodeEnv || 'development'}). Production environment cannot run in a non-production runtime.`
+    );
+  }
+  if (publicEnv === 'production') {
+    throw new Error(
+      `SECURITY_MISCONFIGURATION: NEXT_PUBLIC_APP_ENV="production" is forbidden in non-production runtime (NODE_ENV=${rawNodeEnv || 'development'}). Client variable cannot authorize production mode.`
+    );
+  }
+
+  // 5. Non-Production Server Environment Precedence
+  if (appEnv) {
+    return appEnv;
+  }
+
+  // 6. Non-Production Fallback via NEXT_PUBLIC_APP_ENV
+  if (publicEnv) {
+    return publicEnv;
+  }
+
+  // 7. Automated Testing Fallback (Vitest / Bun)
+  if (nodeEnv === 'test') {
+    return 'test';
+  }
+
+  // 8. Default Development Fallback
   return 'development';
 }
 

@@ -403,6 +403,7 @@ export interface NftCollectionRecord {
   symbol: string;
   contractAddress?: string;
   chain: string;
+  isActive?: boolean;
   maxSupply: number;
   createdAt: Date;
 }
